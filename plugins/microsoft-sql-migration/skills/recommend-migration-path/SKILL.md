@@ -429,6 +429,8 @@ Emit this object on request or alongside the card. Unknown values are `null` or 
 ```json
 {
   "metadata": {
+    "knowledgeBaseVersion": "v3.15",
+    "decisionRulesVersion": "v3.15",
     "evaluatedAt": "2026-08-26T18:00:00Z",
     "recommendationStatus": "provisional",
     "confidence": "low"
@@ -628,7 +630,7 @@ Field definitions:
 - `blockers`: facts that make a target or method impossible.
 - `evidenceRequired`: SSMS 22, Azure Migrate, Arc migration assessment, modern DMS, dependency discovery, Extended Events + RML/OStress validation, Query Store/DMV analysis.
 - `evidenceLinks`: KB rules, Microsoft Learn links, assessment artifacts, measured baselines.
-- `metadata.sourceCommit`: the commit the facts shipped at, when it is known.
+- Keep `metadata.knowledgeBaseVersion` and `metadata.decisionRulesVersion` at `v3.15` for existing JSON readers. These legacy identifiers describe the wire contract. Record the actual bundle revision in `metadata.sourceCommit` when known and omit it otherwise.
 
 ## Guidelines
 

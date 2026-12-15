@@ -31,16 +31,13 @@ Problems carried over from the SQL Server image:
 - App connects to `master`; the Azure engine will not auto-create a user DB and
   `master` is for provisioning only.
 - No readiness wait; the engine is not ready when the container starts.
-- No `--platform`; the Azure image is x64 only.
 
 ## After (Azure SQL Database container)
 
 ```yaml
 services:
   db:
-    image: sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-    # On a non-x64 host, uncomment the next line (the image is x64 only):
-    # platform: linux/amd64
+    image: mcr.microsoft.com/mssql/azure-sql-db-server:latest
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD to a unique development secret}"
@@ -52,14 +49,13 @@ services:
       timeout: 5s
       retries: 30
   provision:
-    image: sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-    # platform: linux/amd64
+    image: mcr.microsoft.com/mssql/azure-sql-db-server:latest
     depends_on:
       db:
         condition: service_healthy
     environment:
       MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD to a unique development secret}"
-    entrypoint: ["/bin/sh", "-c", "SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\" exec /opt/mssql-tools18/bin/sqlcmd -S db,1433 -U sa -C -b -Q \"IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;\""]
+    entrypoint: ["/bin/sh", "-c", "SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\" exec /opt/mssql-tools18/bin/sqlcmd -S db,1433 -U sa -C -b -Q \"IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;\""]
   app:
     build: ./app
     environment:
@@ -71,14 +67,21 @@ services:
 
 ## What changed and why
 
-1. **Image** rewritten to the container image. Sign in first:
-   `docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io`.
-2. **`platform: linux/amd64`** added (commented) for non-x64 hosts; the image is
-   x64 only.
+1. **Image** rewritten to the container image. It is public on Microsoft
+   Container Registry: there is nothing to sign up for and no `docker login`.
+2. **No `platform:` line.** The image has native `linux/amd64` and `linux/arm64`
+   variants and the container runtime picks the one that matches the host. If
+   the old file set `platform: linux/amd64`, remove it. Forcing it on an ARM64
+   host is only for the features the native ARM64 image does not have yet
+   (full-text search, PolyBase Parquet, extensibility runtimes).
 3. **Healthcheck** uses `sqlcmd -C -b -l 2` so a SQL error sets the exit code and
    transient startup errors (e.g. `Msg 913`) are retried, not masked.
 4. **`provision` one-shot service** runs `CREATE DATABASE appdb` on a master
    connection before the app starts. The engine does not auto-create databases.
+   The create is guarded with `sys.databases`, not
+   with the SQL Server habit `IF DB_ID('appdb') IS NULL`: on a `master`
+   connection of this engine `DB_ID('appdb')` is `NULL` even when `appdb`
+   exists, so that guard fails the second `docker compose up` with `Msg 1801`.
 5. **App connection string** re-pointed from `Database=master` to
    `Database=appdb`. Supply the complete value through `SQL_CONNECTION_STRING`
    from the caller environment and enable `TrustServerCertificate` for local use.

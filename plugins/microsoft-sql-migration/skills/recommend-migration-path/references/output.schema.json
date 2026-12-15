@@ -618,6 +618,11 @@
     }
   },
   "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^v[0-9]+\\.[0-9]+(\\.[0-9]+)?$",
+      "description": "Legacy wire-format identifier. Use sourceCommit, when known, to identify the exact bundle."
+    },
     "recommendationStatus": {
       "enum": [
         "provisional",
@@ -734,12 +739,20 @@
     "metadata": {
       "type": "object",
       "required": [
+        "knowledgeBaseVersion",
+        "decisionRulesVersion",
         "evaluatedAt",
         "recommendationStatus",
         "confidence"
       ],
       "additionalProperties": false,
       "properties": {
+        "knowledgeBaseVersion": {
+          "$ref": "#/$defs/version"
+        },
+        "decisionRulesVersion": {
+          "$ref": "#/$defs/version"
+        },
         "sourceCommit": {
           "type": "string",
           "minLength": 1,

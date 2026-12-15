@@ -72,7 +72,7 @@ Decode the portal's four telemetry report families:
 
 Keep each Suitability `Databases[]` entry's `Properties.Name` and its own `DatabaseAssessments` together. Never join names and findings by array position or independently sorted names.
 
-For each family, select the report with the newer telemetry `ObservedTimestampUTC`. Use Suitability for readiness and blockers, and the three SKU reports for sizing and recommendation details.
+Group the base and `_V2` rows by report family. Decode each candidate payload and check that it contains that family's result before selecting the newest usable observation. A new timestamp on an unreadable or empty payload does not refresh an older recommendation. If a family has no usable post-trigger result, identify that family as pending and omit its sizing and cost. Keep the independently verified results for the other families. Use Suitability for readiness and blockers, and the three SKU reports for sizing and recommendation details.
 
 Compare the selected Suitability `EndedOn` with the trigger request time after converting both to UTC. Also require each available selected SKU report's `ObservedTimestampUTC` to be later than the trigger request time. If any selected report is stale, wait 10 seconds and POST a new getTelemetry request, then decode its new operation result, up to three retries. GET polling a completed operation only rereads the same snapshot. If freshness is still unresolved, report pending propagation without showing old sizing or cost as fresh. Use the job only for running, fresh success, and failure state.
 

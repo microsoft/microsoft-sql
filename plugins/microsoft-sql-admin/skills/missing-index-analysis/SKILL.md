@@ -74,6 +74,8 @@ Execute this query:
 >
 > **Fabric SQL DB (edition 12):** Treat the same as Azure SQL Database — all DMVs and Query Store features used in this skill are fully supported.
 
+**Azure SQL Database: one database per connection.** A connection is to one database. From a user database, `sys.databases` lists only that database and `master`, `DB_ID('<other database>')` is `NULL`, and `USE` and three-part names are refused (errors 40508 and 40515). The missing-index views, Query Store and the catalog views used here describe the database you are connected to. When the user names another database, open a connection to it by name (the SQL tool's connect call, or `sqlcmd -d <database>`) and investigate there. Never report that a database does not exist because the current one does not list it; `sys.databases` in `master` lists them all.
+
 ## Remediation Safety
 
 - All diagnostic queries in this skill are read-only.

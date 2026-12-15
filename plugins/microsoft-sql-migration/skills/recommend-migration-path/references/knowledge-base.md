@@ -601,4 +601,3 @@ Microsoft describes LRS as an online migration with expected downtime during cut
 - Modernize your databases (hub) — <https://aka.ms/modernizedatabases>
 
 > *Links last verified: 5 August 2026. Microsoft migration guides moved from `…/azure-sql/migration-guides/…` to `…/data-migration/sql-server/…` (redirects in place). Items marked **Preview** are subject to change.*
-

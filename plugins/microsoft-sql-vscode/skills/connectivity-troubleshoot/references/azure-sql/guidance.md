@@ -2,6 +2,14 @@
 
 # Diagnose an Azure SQL Database connection error
 
+## Contents
+
+- [Capture the error](#step-1-make-the-number-visible) and [interpret its severity](#the-severity-column-is-the-diagnosis)
+- [Firewall and subnet rules](#40615-and-40914-are-the-firewall-and-no-connection-string-fixes-them)
+- [Public access and minimum TLS](#public-network-access-and-the-minimum-tls-version)
+- [Client and certificate errors](#errors-with-no-number-and-the-certificate-case)
+- [Verify in the failing runtime](#check-it-worked)
+
 **Read the number, then read its severity.** The number names the layer that refused, and the
 severity says what kind of layer it was. Microsoft Learn defines the levels: **11** is an object or
 entity that does not exist, **14** is security, **16** is user-correctable configuration, **17** is
@@ -44,15 +52,15 @@ ORDER BY message_id;
 
 | Number | Sev | What refused, and what the severity says about it | First move |
 |---|---|---|---|
-| `40615` | 16 | No IP rule covers the address the server saw | Add the IP rule, then allow five minutes |
-| `40914` | not sourced | The client subnet has service endpoints and the server has no virtual network rule | Add the virtual network rule for the subnet |
-| `47073` | 10 | Public network access is Disable, and severity 10 means the client may see no number | Use the private endpoint, or set public access to selected networks |
-| `42101` | 10 | A firewall rule change while public network access is Disable | Set public access to selected networks first |
+| `40615` | 16 | IP firewall rejection | Compare the address the server saw with intended connectivity and existing rules |
+| `40914` | not sourced | Service endpoint/subnet not authorized | Check the intended subnet and virtual network rules |
+| `47073` | 10 | Public network access is disabled | Verify private endpoint routing and DNS from the failing runtime |
+| `42101` | 10 | Firewall rule change attempted with public access disabled | Verify intended connectivity; do not enable public access as a test |
 | `47072` | 10 | The client offered a TLS version below the server minimum | Raise the client to TLS 1.2 or higher |
 | `40532` | 11 | 11 is "the given object does not exist", and the object is the **server**, not the login | Check the server name and login format |
 | `40531` | 11 | The gateway could not determine the server name from the connection | Send `username@servername`, or fix the first DNS segment |
-| `18456` | 14 | Security: the login was evaluated and refused | Named here, answered by `entra-id-auth` |
-| `4060` | 11 | The object that does not exist is the **user in that database** | Named here, answered by `entra-id-auth` |
+| `18456` | 14 | Login refused; does not identify the authentication method | Check the app credential source, full message and state |
+| `4060` | 11 | Requested database could not be opened | Verify database name, availability, intended identity and database access |
 | `40613` | 17 | The service is out of something. On a paused serverless or free database it is the expected first answer | `connect-to-azure-sql` owns the retry doctrine |
 | `10928` / `10929` | 16 | A limit was reached. Resource ID 1 is workers, 2 is sessions | See `resource-usage-sqlserver` |
 | `40544` | 20 | Size quota, and 20 is fatal, so the connection is gone and retrying on it cannot work | Free space or scale up |
@@ -90,9 +98,10 @@ read it there rather than guessing.
 
 ```bash
 az sql server firewall-rule list -g your-resource-group -s your-server -o table
-az sql server firewall-rule create -g your-resource-group -s your-server \
-  -n AllowDevWorkstation --start-ip-address 192.168.1.0 --end-ip-address 192.168.1.255
 ```
+
+Propose a narrowly scoped change only after verifying the intended route. Get explicit approval
+for the exact change before altering firewall, public access, users, grants or server settings.
 
 Two things that go wrong here:
 
@@ -107,11 +116,9 @@ Two things that go wrong here:
 
 ## 40532 is not 18456 and it is not 4060
 
-All three read as "login failed" and are routinely answered as one thing. Telling them apart is the
-diagnosis this skill exists to make, because `40532` is fixed by correcting the connection target
-and the other two never are. The severity table above splits them: `40532` is the gateway refusing
-before any database was reached, `18456` is the login refused at severity 14, and `4060` is a valid
-login with no user in the database it asked for.
+All three can read as "login failed". `40532` points to the server requested by the login,
+`18456` to a refused login and `4060` to the requested database. None alone proves a database
+user is missing. For principal and access diagnosis, use `authentication-diagnostics`.
 
 Check the login format before the credential. `40531` documents the rule: the server name must be
 the first segment of the DNS name, and some libraries do not send it at all, in which case it travels
@@ -153,7 +160,7 @@ to, or is not reaching the service at all. The roots to have are DigiCert Global
 ECC Root Certificate Authority 2017 and Microsoft RSA Root Certificate Authority 2017.
 
 Test it with encryption on and no trust override (the password still comes from `SQLCMDPASSWORD`,
-as above). If this succeeds, the chain validates and the certificate is not your problem:
+as above). Success proves validation only for this client, name and trust store:
 
 ```bash
 sqlcmd -S your-server.database.windows.net,1433 -U your-login \
@@ -162,7 +169,9 @@ sqlcmd -S your-server.database.windows.net,1433 -U your-login \
 
 Do not resolve it with `-C` or `TrustServerCertificate=true` outside local development. That
 disables the validation the error is reporting and leaves the connection encrypted but
-unauthenticated, which is the attack the check exists to prevent. Fix the trust store instead.
+unauthenticated. Check the actual chain and CA store inside the failing runtime. A name mismatch
+is different: compare the intended connection name to the certificate SAN; installing a CA does
+not fix a wrong hostname.
 
 ## Local container differences
 
@@ -174,7 +183,8 @@ local equivalent to fail on, so a clean local run is not evidence either way.
 
 ## Check it worked
 
-Run the same command that failed, `-b -m-1` still on, and check three things in order.
+Repeat the action that failed in the same app runtime and identity. If it was ODBC `sqlcmd`,
+use `-b -m-1` and check these observations; otherwise use this only as a comparison.
 
 ```bash
 sqlcmd -S your-server.database.windows.net,1433 -d your-database -U your-login \
@@ -185,7 +195,7 @@ echo "exit=$?"
 - **Exit 0 and one row** naming the database and login you expected. Exit 0 with no row means the
   statement never ran.
 - **A different number is progress, not failure.** `40615` becoming `18456` means the firewall fix
-  worked and the credential is the next problem, which is `entra-id-auth`'s.
+  was passed on this attempt; investigate the authentication method and target database next.
 - **The same number after a firewall change** is most likely the five minute propagation delay, not
   a wrong rule. Confirm the rule with `az sql server firewall-rule list` before changing anything
   else.

@@ -13,8 +13,8 @@
 - [Managed-service surfaces (not applicable to a container)](#managed-service-surfaces-not-applicable-to-a-container)
 
 Grouped by the four buckets from `SKILL.md`. When a question is not here, fall back
-to the bucket model and the live Known limitations page:
-https://microsoft.github.io/azure-sql-database-container/known-limitations.html
+to the bucket model and the product FAQ, whose feature lists are the live ones:
+https://microsoft.github.io/azure-sql-dev-hub/container/faq.html#feature-availability
 
 ## Development vs production
 
@@ -25,6 +25,10 @@ production, deploy the same application code to **Azure SQL Database** in the Mi
 (the outer loop), typically by changing only the connection string; the cloud service provides
 managed backups, high availability, scaling, and security. You connect your app to Azure SQL
 Database in the cloud; you do not run this container there.
+
+**Is it still a preview? Does it cost anything?** It is a public preview, for
+development, testing, CI and demos, not production. It is free for local development and
+testing, and you do not need an Azure subscription or a credit card to run it locally.
 
 ## Backups and recovery
 
@@ -43,11 +47,14 @@ Azure SQL Database in the cloud, where the platform provides them.
 
 ## Connection model and databases
 
-**Why does `USE otherdb` return Msg 40508?** A connection to a user database is an
-Azure-faithful session and enforces Azure SQL Database semantics, where `USE`
-is not allowed. Select the database in the connection string (`Database=appdb` or
-`-d appdb` for sqlcmd). `USE` appears to work only on a `master` connection, which is
-a provisioning session, but `master` is for provisioning, not application work.
+**Why does `USE otherdb` return Msg 40508?** `USE` cannot switch databases here. Naming
+another database returns `Msg 40508`, from a user-database session and from a `master`
+connection alike, exactly as in Azure SQL Database in the cloud. Always select the target
+database in the connection string (`Database=appdb`, or `-d appdb` for sqlcmd). (`USE`
+naming the session's own database is accepted.) A `master` connection cannot reach into
+a user database any other way either: a three-part name such as `appdb.dbo.Orders`
+returns `Msg 40515` there. `master` is for provisioning only (`CREATE DATABASE`,
+`DROP DATABASE`, `CREATE LOGIN`), not application work.
 
 **Why do I have to create the database first?** The engine does not auto-create a
 database on connect, and it does not run `/docker-entrypoint-initdb.d/*.sql` (that is
@@ -55,16 +62,16 @@ a Postgres/MySQL convention). Provision once on `master` with `CREATE DATABASE a
 inside the ready-wait loop, then connect with `Database=appdb`. (`appdb` is an example
 name; use whatever you like.)
 
-**Why is there a two-step "provision on master, then reconnect" dance?** It is a
-current limitation. Public Preview plans a default startup database (for example
-`MSSQL_DB=appdb`) so you connect straight into the user-database session without going through master.
+**Why is there a two-step "provision on master, then reconnect" dance?** Because the
+engine does not create application databases on its own, and `USE` cannot move a
+`master` session into one. Create the database on a `master` connection, then connect
+with the database named in the connection.
 
 ## Vectors / AI
 
 **Why can't I `CREATE VECTOR INDEX`?** You probably can. The DiskANN index builds and
-`VECTOR_SEARCH` returns ranked results against it, and the Known limitations page lists it
-as working, with restrictions. Give the reader the two things that actually stop the
-statement:
+`VECTOR_SEARCH` returns ranked results against it. Give the reader the two things that
+actually stop the statement:
 
 1. `SET QUOTED_IDENTIFIER ON` is required and is off by default in a `sqlcmd` session.
    Without it the statement fails with `Msg 1934`, which names `'QUOTED_IDENTIFIER'`
@@ -86,31 +93,72 @@ first: `CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(n))`, with `n` a literal dimensi
 
 ## Platform / image / access
 
-**Is a non-x64 host supported?** The image is x64 only (`linux/amd64`). On a
-non-x64 host it runs under emulation when you add `--platform linux/amd64` (Docker) or
-`platform: linux/amd64` (compose). Treat that as "runs under emulation", not "supported".
+**Is a non-x64 host supported?** Yes. The image has native `linux/amd64` and
+`linux/arm64` variants and the container runtime picks the one that matches the host, so
+do not pass `--platform`. That covers x64 and ARM64 hosts (Apple silicon, Windows on Arm,
+ARM64 Linux).
 
-**Why isn't the image on Docker Hub or MCR?** This is a container-only Private Preview.
-The image is in a private registry; the shared, pull-only username and password are
-provided when you sign up for the Private Preview at https://aka.ms/sqldbcontainerpreview-signup
-and may be rotated during the preview.
+**What is missing on an ARM64 host?** On an ARM64 host the native image does not yet have
+full-text search, PolyBase (Parquet through `OPENROWSET`, `CREATE EXTERNAL TABLE` and
+`CREATE EXTERNAL TABLE AS SELECT`) or extensibility runtimes; those are x64 only for now.
+If one of them fails there, the engine is not broken. To use one of them on an ARM64
+host, force the x64 image under emulation with `--platform linux/amd64` (Docker) or
+`platform: linux/amd64` (compose) and accept the speed of emulation. For everything else,
+omit `--platform`.
 
-**Why is my container missing a recent engine fix?** `:latest` is a moving tag and the image
-is rebuilt almost daily, but Docker's default pull policy for `docker run` is `missing`: once a
+**Where is the image, and do I have to sign up or sign in?** The image is public on
+Microsoft Container Registry: `mcr.microsoft.com/mssql/azure-sql-db-server:latest`. There
+is nothing to sign up for, and no registry account, `docker login` or pull secret is
+needed, on a workstation or in CI. `latest` is the only tag the product documentation
+names. A pull that fails is a network, proxy or registry-mirror problem, not a credentials
+problem. A script or CI workflow written for an earlier private preview may still carry a
+registry sign-in and another image name: delete the sign-in and use the image above.
+
+**Why is my container missing a recent engine fix?** `:latest` is a moving tag, but
+Docker's default pull policy for `docker run` is `missing`: once a
 `:latest` is on disk it reuses that cached copy and never re-checks the registry, so you can
-silently keep running a stale build. Refresh with `docker pull sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`,
+silently keep running a stale build. Refresh with `docker pull mcr.microsoft.com/mssql/azure-sql-db-server:latest`,
 then recreate the container. Prefer an explicit pull over `docker run --pull always` so offline
 work still works after the first pull.
 
+**Where do I report a bug in the container?** https://aka.ms/azuresqldb-container-bug.
+Include the image version, the host OS and architecture, the startup command, the client
+tool and version, logs, and a minimal reproduction. The image version is in the image's
+label: `docker image inspect -f '{{index .Config.Labels "com.microsoft.version"}}' mcr.microsoft.com/mssql/azure-sql-db-server:latest`.
+The `azuresql-db-feedback` skill drafts the report.
+
 ## Tooling
 
-**Why does SSMS or the VS Code MSSQL extension UI throw errors?** Graphical tooling is
-not yet 100% compatible with the container and is being fixed. Use `sqlcmd` (host, or
-the copy bundled in the container via `docker exec`, no install) or any driver/ORM,
-which work today. The MSSQL extension's GitHub Copilot integration also works (for
-example the schema designer or natural-language SQL): https://aka.ms/vscode-mssql-copilot-docs.
+**Why does SSMS or the VS Code MSSQL extension UI throw errors?** The product
+documentation has an SSMS quickstart and a guided local container setup in the VS Code
+MSSQL extension, so both are documented paths. If a graphical tool shows an error that
+`sqlcmd` or a driver does not, carry on with `sqlcmd` (host, or the copy bundled in the
+container via `docker exec`, no install) or any driver/ORM, and report the error at
+https://aka.ms/azuresqldb-container-bug. The MSSQL extension's GitHub Copilot integration
+also works (for example the schema designer or natural-language SQL):
+https://aka.ms/vscode-mssql-copilot-docs.
 
 ## Parity with the cloud
+
+**What does the container include, and what does it leave out?** The product FAQ lists
+both, and it is the live source:
+https://microsoft.github.io/azure-sql-dev-hub/container/faq.html#feature-availability
+
+- **Included:** query processing, rowstore, columnstore and transactions; in-memory
+  storage; Query Store and Extended Events; XML and JSON; Microsoft Entra authentication;
+  data classification, dynamic data masking, permissions and row-level security; basic
+  Always Encrypted; cell-level encryption and TDE; Change Tracking; SQL Ledger; built-in
+  CLR types (spatial, hierarchy); AI functions; native vectors and vector search.
+- **Not included:** auditing; T-SQL `BACKUP` and `RESTORE`; Change Data Capture; Change
+  Event Streaming; Global Query; Always Encrypted with secure enclaves; Azure Key Vault
+  integration for TDE and Always Encrypted.
+- **x64 only for now:** full-text search, PolyBase Parquet (`OPENROWSET`,
+  `CREATE EXTERNAL TABLE`, `CREATE EXTERNAL TABLE AS SELECT`) and extensibility runtimes
+  are not available on an ARM64 host yet.
+
+**Does the container behave exactly like the managed Azure service?** No. Azure SQL
+Database includes cloud services and operational capabilities that do not apply to a
+local development container.
 
 **Is Microsoft Entra ID (Azure AD) authentication supported?** Yes. Configure it
 with `MSSQL_AAD_CLIENT_ID`, `MSSQL_AAD_PRIMARY_TENANT`, and
@@ -125,21 +173,27 @@ when you want closer parity with Azure SQL Database in the cloud. Full recipe:
 the `azuresql-db-container` skill (`references/entra-auth.md`). Learn tutorial:
 https://learn.microsoft.com/sql/linux/security/authentication/container-kubernetes-microsoft-entra-deployment
 
-Also see
-https://microsoft.github.io/azure-sql-database-container/getting-started.html#microsoft-entra-id-authentication
+Also see the product's get-started page:
+https://microsoft.github.io/azure-sql-dev-hub/container/get-started.html
 
-**My query works locally but fails when I deploy to Azure SQL Database.** Some PaaS
-restrictions enforced in the cloud are not yet enforced by the container, so an
-invalid statement can succeed locally. Validate against a real Azure SQL Database
+**My query works locally but fails when I deploy to Azure SQL Database.** The
+container does not behave exactly like the managed service (the product FAQ says so),
+so a pass in the container does not settle what the cloud database will do. A statement
+that runs locally does not show that the container includes the feature either:
+`sys.sp_cdc_enable_db` returns without error on the current image although Change Data
+Capture is on the FAQ's not-included list. Validate against a real Azure SQL Database
 once before declaring readiness; the `azuresql-db-local-to-cloud` skill can provision
 a target database for a one-shot validation pass.
 
 **How do I create a least-privilege app user, and why does `CREATE USER ... WITH
-PASSWORD` fail?** It depends on the image build. Image tags through `18.0.226_4_147`
-refuse a SQL **contained** user (`CREATE USER appuser WITH PASSWORD = '...'`) with
+PASSWORD` fail?** It depends on the image build. Private preview image tags through
+`18.0.226_4_147` refused a SQL **contained** user (`CREATE USER appuser WITH PASSWORD = '...'`) with
 **Msg 33233**, "You can only create a user with a password in a contained database";
-builds `18.0.302.0_248` and `18.0.310.0_253` accept it, as Azure SQL Database does. On
-no build can you turn containment on. `ALTER DATABASE appdb SET CONTAINMENT = PARTIAL` fails with
+the public preview image accepts it, as Azure SQL Database does. On
+no build can you turn containment on. On the public preview image
+`ALTER DATABASE appdb SET CONTAINMENT = PARTIAL` fails with **Msg 12844**, "ALTER DATABASE
+statement failed; this functionality is not available in the current edition of SQL
+Server." Private preview builds answered
 **Msg 12824**, "The sp_configure value 'contained database authentication' must be
 set to 1 in order to alter a contained database", followed by **Msg 5069**, "ALTER
 DATABASE statement failed". The setting it names cannot be reached, because
@@ -153,7 +207,9 @@ this is the only SQL-authentication path, the inverse of Azure SQL Database in t
 cloud, where a contained user is preferred and server logins are limited; the app code
 and connection string are identical either way.
 Microsoft Entra contained users (`CREATE USER [name] FROM EXTERNAL PROVIDER`) do
-work once the container has Entra enabled. Full recipes: the `azuresql-db-auth` skill.
+work once the container has Entra enabled. On a container with no Entra configuration
+the public preview image refuses the statement with **Msg 33159**, "Only connections
+established with Active Directory accounts can create other Active Directory users". Full recipes: the `azuresql-db-auth` skill.
 
 **Why does `BULK INSERT` (or `OPENROWSET(BULK ...)`) fail with Msg 12713 on a local file?**
 Because the engine reads bulk data only from **Azure Blob Storage**, not the local filesystem,
@@ -163,9 +219,13 @@ use the `bcp` utility (it streams rows over the connection instead of reading a 
 or a driver/ORM; use `BULK INSERT` only against Blob Storage via a `DATABASE SCOPED CREDENTIAL` +
 `EXTERNAL DATA SOURCE`. Recipes: the `azuresql-db-seed` skill.
 
-**Are session/database defaults identical to the cloud?** Mostly. Some defaults
-(collation, transaction isolation, ANSI settings) do not match the cloud exactly and
-can cause subtle edge-case differences. Set the ones you depend on explicitly.
+**Are session/database defaults identical to the cloud?** Compare them with the
+database you deploy to. A new database in the container has collation
+`SQL_Latin1_General_CP1_CI_AS`, compatibility level 170, read committed snapshot
+isolation on and Query Store on; a cloud database can have been created with other
+options. Check `collation_name`, `compatibility_level` and
+`is_read_committed_snapshot_on` in `sys.databases` on both, and set what you depend on
+explicitly.
 
 ## SQL Server features (intentionally absent, like the cloud)
 
@@ -180,7 +240,7 @@ and Microsoft Entra in the cloud instead of Windows Authentication.
 Those target the cloud service, not a local container. **Why no elastic pools,
 hyperscale, serverless auto-pause, or DTU/vCore limits?** Those are properties of the
 cloud service tiers, not the engine, so the container does not have them (and does not
-throttle on them). **Auditing:** audit-to-file works; audit to Log Analytics or Storage
-is a cloud target and is not applicable locally. **Always Encrypted:** basic
-functionality works; secure enclaves require host TEE support and are not validated for the
-container.
+throttle on them). **Auditing:** the product FAQ lists auditing as not included in the
+container; audit to Log Analytics or Storage is a cloud target and is not applicable
+locally. **Always Encrypted:** basic functionality works; Always Encrypted with secure
+enclaves, which requires host TEE support, is not included in the container.

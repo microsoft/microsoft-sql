@@ -18,8 +18,9 @@ the JSON, which invariant 11 forbids.
 
 **When `overallStatus` is `unresolved_path`, render this instead of everything below and stop:**
 
-> **Migration prerequisite plan — not resolved**
-> `<unresolvedReason>`
+> **Migration path selection**
+> **Status** `unresolved_path`
+> **Reason** `<unresolvedReason>`
 >
 > | Closest catalog paths | Target | Method |
 > | --- | --- | --- |

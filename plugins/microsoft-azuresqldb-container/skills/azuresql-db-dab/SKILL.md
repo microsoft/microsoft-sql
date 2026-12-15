@@ -6,7 +6,7 @@ description: "Use when asked for an API over existing tables ('give me an API fo
 # Instant REST + GraphQL API on the Azure SQL Database container with Data API Builder
 
 Generate a full REST **and** GraphQL API over the local **Azure SQL Database container**
-(Private Preview) with no application code, using **Data API Builder (DAB)** -
+(public preview) with no application code, using **Data API Builder (DAB)** -
 Microsoft's first-party open-source engine. You describe tables as entities in
 `dab-config.json`; DAB serves them. DAB connects over the normal TDS protocol
 with a plain connection string, so **no change tracking or special engine
@@ -26,21 +26,24 @@ GraphQL return the same rows from a table in the container.
 
 ## Load-bearing facts (inlined; full engine detail in azuresql-db-container)
 
-- This is the **Azure SQL Database engine** (Private Preview), not the SQL Server
+- This is the **Azure SQL Database engine** (public preview, for development,
+  testing, CI and demos, not production), not the SQL Server
   image `mcr.microsoft.com/mssql/server`. `SERVERPROPERTY('EngineEdition')`
   returns `5`, `SERVERPROPERTY('Edition')` returns `'SQL Azure'`.
-- Image: `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`
-  (x64, `linux/amd64`). Registry is private: sign in first with
-  `docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io` using the shared
-  pull-only credentials from https://aka.ms/sqldbcontainerpreview-signup (they
-  may rotate). Registry and tag are provisional during Private Preview.
+- Image: `mcr.microsoft.com/mssql/azure-sql-db-server:latest`.
+  The image is public on Microsoft Container Registry. There is nothing to sign
+  up for and no `docker login`.
 - Required env: `ACCEPT_EULA=Y` and a unique, caller-supplied complex
   `MSSQL_SA_PASSWORD` (8+ chars, upper/lower/digit/symbol). Engine listens on 1433.
 - The engine does **NOT** auto-create databases. Run `CREATE DATABASE appdb` on
-  a **master** connection before DAB connects with `Database=appdb`. Do not use
-  `USE` to switch databases (in a user-database session it returns
-  `Msg 40508`); select the database in the connection string.
-- On a non-x64 host add `--platform linux/amd64`.
+  a **master** connection before DAB connects with `Database=appdb`.
+- `USE` cannot switch databases here. Naming another database returns
+  `Msg 40508`, from a user-database session and from a `master` connection
+  alike, exactly as in Azure SQL Database in the cloud. Always select the target
+  database in the connection string (`Database=appdb`, or `-d appdb` for sqlcmd).
+- The image has native `linux/amd64` and `linux/arm64` variants and the
+  container runtime picks the one that matches the host, so do not pass
+  `--platform`.
 
 For the full engine model (readiness loop, vectors, troubleshooting) see the
 **azuresql-db-container** skill. To start the container and provision `appdb`
@@ -86,11 +89,20 @@ export SQL_CONNECTION_STRING
 **master** connection, idempotently, in the same script that starts DAB, after the engine answers:
 
 ```bash
-for i in $(seq 1 60); do
-  sqlcmd -S "localhost,$HOST_PORT" -U sa -P "$MSSQL_SA_PASSWORD" -C -d master -Q "SELECT 1" >/dev/null 2>&1 && break
+sql_ready=false
+for _ in $(seq 1 60); do
+  if sqlcmd -S "localhost,$HOST_PORT" -U sa -P "$MSSQL_SA_PASSWORD" -C -d master -Q "SELECT 1" >/dev/null 2>&1; then
+    sql_ready=true
+    break
+  fi
   sleep 2
 done
-sqlcmd -S "localhost,$HOST_PORT" -U sa -P "$MSSQL_SA_PASSWORD" -C -d master \n  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;"
+if [ "$sql_ready" != true ]; then
+  echo "SQL Server did not become ready; do not start DAB." >&2
+  exit 1
+fi
+sqlcmd -S "localhost,$HOST_PORT" -U sa -P "$MSSQL_SA_PASSWORD" -C -d master -b \
+  -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" || exit 1
 ```
 
 Without this, `dab start` logs `Cannot open database "appdb" requested by the login` and exits. A readiness
@@ -190,7 +202,8 @@ and tool curation belong to **dab-mcp-endpoint**, and hosting DAB in Azure to
   validation or an authenticating gateway that blocks direct DAB access, with
   scoped permissions; `Simulator` is not shared-service authentication.
 - Do not describe DAB's MCP endpoint as a standalone Microsoft SQL MCP server; it is an API surface DAB provides.
-- Do not drop `TrustServerCertificate=true` (the container uses a self-signed cert) or `--platform linux/amd64` on a non-x64 host.
+- Do not drop `TrustServerCertificate=true` (the container uses a self-signed cert).
+- Do not add `--platform` or a registry sign-in for the SQL container; the image is public and the runtime selects the native image for the host.
 
 ## References
 

@@ -79,8 +79,10 @@ CROSS APPLY AI_GENERATE_CHUNKS(source = t.body, chunk_type = FIXED, chunk_size =
 - **`chunk_size` is characters, is required with `FIXED`, and splits mid word.** At 40 a chunk can
   read `azy dog. Azure SQL Database stores vecto`. It also keeps a chunk under the
   model's 8192 token limit.
-- **`enable_chunk_set_id = 1` is what makes a `CROSS APPLY` usable.** Without it `chunk_order`
-  restarts at 1 per row and nothing records which row a chunk came from.
+- **Under `CROSS APPLY`, keep the source row's key with each chunk.** `chunk_order` restarts at 1
+  for every source row, with or without `enable_chunk_set_id = 1`, which only adds a
+  `chunk_set_id` column shared by the chunks of one row. The outer row's key already records which
+  row a chunk came from.
 
 ## Step 2: the credential, where the naming rule lives
 
@@ -110,9 +112,13 @@ WITH IDENTITY = 'Managed Identity', SECRET = '{"resourceid":"https://cognitivese
 On Azure SQL Database, with no `SECRET` the call fails with `Msg 33047, Fail to obtain or decrypt
 secret`, which sounds like a master key problem and is not. Adding `resourceid` fixes it. The server
 also needs an identity holding a role on the target resource, and without it the failure is an HTTP
-401, indistinguishable from a wrong key. **In the container managed identity does not work at all**:
-`Msg 31644, Server Managed Identity is disabled for this instance`, and its named remedy cannot run
-there either. It is worth knowing which statement refuses it. `sp_configure` is not callable from a
+401, indistinguishable from a wrong key. **In the container managed identity does not work at all.**
+With the `resourceid` secret, a call to a host that resolves ends the connection: `Level 21, Cannot
+continue the execution because the session is in the kill state`, through `AI_GENERATE_EMBEDDINGS`
+and `sp_invoke_external_rest_endpoint` alike. The server stays up, but a check that tries managed
+identity there loses its session. A build that refuses it instead says `Msg 31644, Server Managed
+Identity is disabled for this instance`, and that message's named remedy cannot run there either.
+It is worth knowing which statement refuses it. `sp_configure` is not callable from a
 user database at all, `Msg 2812, Could not find stored procedure`. Connected to `master` it runs and
 stages the value happily. **`RECONFIGURE` is what refuses**, with
 `Msg 40510, Statement 'CONFIG' is not supported in this version of SQL Server`, so the staged value
@@ -170,14 +176,16 @@ GRANT REFERENCES ON DATABASE SCOPED CREDENTIAL::[https://<resource>.openai.azure
 "does not exist or you do not have permission", so the obvious move is to recreate it, which changes
 nothing.
 
-**`Msg 15151` has a second cause that is not a permission at all.** On Azure SQL Database,
-`CREATE EXTERNAL MODEL` and the `AI_GENERATE_EMBEDDINGS` that uses it **cannot be in the
-same batch**. The model name binds when the batch compiles, before the create in that batch has run,
-and there is no deferred name resolution for external models. Split by `GO` or run in two round trips
-and the identical statements succeed. The message points at permissions the whole time. A caller going through `AI_GENERATE_EMBEDDINGS` needs neither of the other two grants,
+**`Msg 15151` has a second cause that is not a permission at all.** On Azure SQL Database, the
+container included, `CREATE EXTERNAL MODEL` and the `AI_GENERATE_EMBEDDINGS` that uses it **cannot
+be in the same batch**. The model name binds when the batch compiles, before the create in that batch
+has run, and there is no deferred name resolution for external models. The failed batch creates
+nothing, so running the embedding call again on its own fails the same way. Split by `GO` or run in
+two round trips and the identical statements succeed. The message points at permissions the whole
+time. A caller going through `AI_GENERATE_EMBEDDINGS` needs neither of the other two grants,
 because the model holds the credential: that is why to prefer it over raw REST.
 
-## Step 5: the allowlist, which is a cloud rule and not a local one
+## Step 5: the allowlist, which the container enforces too
 
 **Azure SQL Database only calls hosts on a fixed allowlist**, and everything else is
 `Msg 31612, Connections to the domain <host> are not allowed`, raised before DNS or TLS. Learn's
@@ -187,14 +195,17 @@ not from any table, this skill's included. Two things that list is not:
 - **Not "all of Azure".** In the cloud, `documents.azure.com`, `management.azure.com` and
   `azureml.ms` are refused while `openai.azure.com` and `blob.core.windows.net` are reached. Learn's
   route to a host off the list is API Management in front of it, since `*.azure-api.net` is on it.
-- **Not enforced in the container at all.** The same call to a public non-Azure host returns HTTP
-  200 in the container and `Msg 31612` in the cloud, so a pipeline proved locally can be refused on
-  its first cloud run by a policy no retry fixes.
+- **Not a cloud-only rule.** The container refuses hosts off the list with the same `Msg 31612`:
+  `api.openai.com`, `api.github.com`, `example.com` and `huggingface.co`, and the Azure hosts above,
+  while `openai.azure.com`, `cognitiveservices.azure.com` and `blob.core.windows.net` are reached.
+  A model on a host off the list fails in the container as in the cloud, whoever calls it and
+  whatever its key.
 
 Probe rather than quote: call a host that does not exist under that domain. `Msg 31625` means
 the domain is permitted; `Msg 31612` means it is not.
 
-Local hosting is closed off by two more container rules: a private address is `Msg 31624`, and a
+Local hosting is closed off too: `localhost` and a private IP address are off the allowlist
+(`Msg 31612`), a public name that resolves to a private address is `Msg 31624`, and a
 certificate not chaining to a root the engine trusts is `Msg 31608`, a private authority in the
 container's own trust store included, because the engine does not read that store. Learn's
 `https://localhost:11435/api/embed` Ollama example is written for a differently hosted engine, so
@@ -263,11 +274,15 @@ Run these in the target database in order: each fails faster than the next.
 --    you set visible in the parameters column, without parsing any DDL.
 SELECT name, api_format, model_type_desc, model, parameters FROM sys.external_models;
 
--- 2. The credential name is a prefix of the location. The engine will not
---    report this until the host resolves, so check it here. Expect 'prefix ok'.
+-- 2. The credential name is a prefix of the location that ends on a whole
+--    path segment. The engine will not report this until the host resolves,
+--    so check it here. Expect 'prefix ok'.
 SELECT m.name, c.name AS credential,
        CASE WHEN c.name IS NULL THEN 'no credential, expect HTTP 401'
-            WHEN LEFT(m.location, LEN(c.name)) = c.name THEN 'prefix ok'
+            WHEN LEFT(m.location, LEN(c.name)) = c.name
+                 AND (RIGHT(c.name, 1) = '/'
+                      OR SUBSTRING(m.location, LEN(c.name) + 1, 1) IN ('', '/', '?'))
+                 THEN 'prefix ok'
             ELSE 'WILL FAIL WITH 31630' END AS naming
 FROM sys.external_models AS m
 LEFT JOIN sys.database_scoped_credentials AS c ON c.credential_id = m.credential_id;

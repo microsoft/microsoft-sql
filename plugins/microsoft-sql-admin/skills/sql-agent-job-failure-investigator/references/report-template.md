@@ -86,6 +86,10 @@ loads, notifications, file delivery, and other non-idempotent effects explicitly
 {{List purged history, missing permissions, wrapper-only messages, unavailable output files, or
 uncertain execution identity. Use "None identified" only when appropriate.}}
 
+Collection scope: {{State which protected sources were inspected and which were skipped. If
+authorized command-derived length or dependency tests ran, disclose that inspection even when
+no raw command text was returned. Never equate "not displayed" with "not accessed".}}
+
 ### Safe Remediation Options
 
 1. {{Read-only verification or immediate containment}}

@@ -7,7 +7,8 @@ Common failures and their fixes. Symptoms first.
 - Container won't start / exits immediately
 - Password policy rejection (the container stays "Up" but nothing connects)
 - Port already in use
-- "no matching manifest" on a non-x64 host
+- Image pull fails
+- A feature is missing on an ARM64 host
 - Msg 40508 on USE
 - Cannot open database / database does not exist
 - Connecting too early (Msg 913 and friends)
@@ -25,13 +26,7 @@ docker logs sqldb
 A container that actually **exits** is usually a missing `ACCEPT_EULA=Y`. A weak
 `MSSQL_SA_PASSWORD` does NOT exit the container: it stays `Up` while the engine
 refuses to start, so read the next section before assuming the container is fine
-just because `docker ps` says it is running. Fix the env vars and recreate:
-
-```bash
-docker rm -f sqldb 2>/dev/null
-docker run -d --name sqldb -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
-  -p "127.0.0.1:${HOST_PORT:-1433}:1433" sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-```
+just because `docker ps` says it is running. Correct the environment, choose an unused container name, and follow the canonical startup recipe. Keep the old container available for inspection.
 
 ## Password policy rejection (the container stays "Up" but nothing connects)
 
@@ -47,8 +42,7 @@ docker logs sqldb 2>&1 | grep -i password
 ```
 
 `MSSQL_SA_PASSWORD` needs 8+ characters with at least three of: upper case, lower
-case, digits, symbols. Pick a stronger value and **recreate** the container
-(`docker rm -f sqldb`, then run again). Setting the variable on an existing
+case, digits, symbols. Use a stronger value when creating a fresh container under a new name. Setting the variable on an existing
 container has no effect.
 
 ## Port already in use
@@ -62,26 +56,41 @@ echo "using $HOST_PORT"
 
 Then run with `-p "127.0.0.1:$HOST_PORT:1433"` and connect to `localhost,$HOST_PORT`.
 
-## "no matching manifest" on a non-x64 host
+## Image pull fails
 
-The image is x64 only. On a non-x64 host the daemon cannot find a native
-manifest. Add the platform flag to run under emulation:
+The image is public. A pull needs no sign-up, no `docker login` and no secret,
+so a failed pull is a network, proxy or registry-mirror problem. Check that the
+name is exactly `mcr.microsoft.com/mssql/azure-sql-db-server:latest`, then pull
+again:
+
+```bash
+docker pull mcr.microsoft.com/mssql/azure-sql-db-server:latest
+```
+
+The image has `linux/amd64` and `linux/arm64` variants. A "no matching manifest"
+error means something asked for another platform: remove the `--platform` flag
+or the `platform:` line that names it.
+
+## A feature is missing on an ARM64 host
+
+On ARM64 (Apple silicon, Windows on Arm, ARM64 Linux) the native image does not
+yet have full-text search, PolyBase Parquet or extensibility runtimes. They are
+x64 only for now. If one of them fails there, the engine is not broken. Run the
+x64 image under emulation for that work:
 
 ```bash
 docker run -d --name sqldb --platform linux/amd64 -e "ACCEPT_EULA=Y" \
   -e MSSQL_SA_PASSWORD -p "127.0.0.1:${HOST_PORT:-1433}:1433" \
-  sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
+  mcr.microsoft.com/mssql/azure-sql-db-server:latest
 ```
 
-This is emulation, not native support. On an x64 host, omit `--platform`.
+Emulation is slower. For everything else, omit `--platform`.
 
 ## Msg 40508 on USE
 
-Avoid `USE` to switch databases. In a user-database session (the
-Azure-faithful context where you develop), `USE` returns `Msg 40508`, exactly as
-in Azure SQL Database in the cloud. A `master` connection is a provisioning
-session where the Azure statement filter is not enforced, so `USE` appears to work there, but `master` is for provisioning
-only, not application work. Always select the target database in the connection
+`USE` cannot switch databases here. Naming another database returns
+`Msg 40508`, from a user-database session and from a `master` connection alike,
+exactly as in Azure SQL Database in the cloud. Always select the target database in the connection
 string (`Database=appdb`, or `-d appdb` for sqlcmd). Remove any `USE` line from
 seed and migration scripts. See `connection-model.md`.
 
@@ -93,8 +102,20 @@ connection first:
 
 ```bash
 SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" docker exec -e SQLCMDPASSWORD sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;"
+  -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
 ```
+
+## Msg 1801, "Database 'appdb' already exists", on the second run
+
+A start script, a readiness loop or a Compose init service that worked the
+first time fails the second time when it guards the create with `DB_ID`:
+`IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;`. On a `master` connection
+of this engine `DB_ID('appdb')` is `NULL` even when the database exists
+(Azure SQL Database in the cloud does the same), so the create runs again.
+With `-b` that is exit code 1: `docker compose up` reports
+`service "sqldb-init" didn't complete successfully: exit 1` and the app does
+not start, and an `until` loop around the statement never ends. Test
+`sys.databases` instead, as the block above does.
 
 ## Connecting too early (Msg 913 and friends)
 
@@ -105,28 +126,20 @@ rather than masked. See `wait-until-ready.md`.
 ## Wrong image (EngineEdition is not 5)
 
 If `SELECT SERVERPROPERTY('EngineEdition')` does not return `5`, or
-`SERVERPROPERTY('Edition')` is not `'SQL Azure'`, you started the SQL Server image. Stop it and start the Azure SQL Database image from
-`image-and-registry.md`:
-
-```bash
-docker rm -f sqldb 2>/dev/null
-docker run -d --name sqldb -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
-  -p "127.0.0.1:${HOST_PORT:-1433}:1433" sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-```
+`SERVERPROPERTY('Edition')` is not `'SQL Azure'`, you started the SQL Server image. Leave it intact. Follow the canonical startup recipe with a new container name and port. Migrate the application data and verify it before switching connections.
 
 ## Stale image (missing a recent fix)
 
-The engine behaves like an older build, or a fix you expected is not present. `:latest` is a moving tag and
-the Private Preview image is rebuilt almost daily, but `docker run` reuses the `:latest` already on disk
-(Docker's default pull policy is `missing`) and never re-checks the registry. Refresh and recreate:
+The engine behaves like an older build, or a fix you expected is not present. `:latest` is a moving tag,
+but `docker run` reuses the `:latest` already on disk
+(Docker's default pull policy is `missing`) and never re-checks the registry. Pull the updated image:
 
 ```bash
-docker pull sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-docker rm -f sqldb 2>/dev/null
-# then re-run the start recipe (a named volume keeps your data across the recreate)
+docker pull mcr.microsoft.com/mssql/azure-sql-db-server:latest
+
 ```
 
-Confirm the image changed with `docker images --digests …/azure-sql/db-dev` before and after the pull.
+Start a new container using a separate name and storage. Verify the database migration before retiring the previous container. Confirm the image changed with `docker images --digests mcr.microsoft.com/mssql/azure-sql-db-server` before and after the pull.
 
 ## Do not
 

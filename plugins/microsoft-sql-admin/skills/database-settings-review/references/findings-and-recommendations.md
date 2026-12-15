@@ -46,6 +46,11 @@ Apply the requested deterministic classification before adding contextual observ
 
 ## Recommendation contract
 
+Add contextual findings to the baseline classification: `TRUSTWORTHY ON` with a verified sysadmin
+owner is High; forced delayed durability requires a Review finding explaining potential loss of
+acknowledged commits and the workload's RPO. Do not infer either risk from missing metadata, or
+classify all delayed durability as a defect regardless of business requirements.
+
 For each non-informational finding:
 
 1. State the observed fact and exact evidence.

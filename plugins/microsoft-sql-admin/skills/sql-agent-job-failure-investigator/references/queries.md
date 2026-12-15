@@ -267,9 +267,7 @@ SELECT
     s.on_fail_action,
     s.on_fail_step_id,
     s.output_file_name,
-    s.flags,
-    LEN(s.command) AS command_length,
-    CASE WHEN s.command IS NULL OR s.command = N'' THEN 0 ELSE 1 END AS has_command
+    s.flags
 FROM msdb.dbo.sysjobs AS j
 INNER JOIN msdb.dbo.sysjobsteps AS s
     ON s.job_id = j.job_id
@@ -281,8 +279,9 @@ WHERE j.name = @JobName
 ORDER BY s.step_id;
 ```
 
-Command text is deliberately omitted because even a short prefix can expose a secret. Retrieve it
-only after explicit approval, then redact sensitive values before returning or retaining it. The
+This query does not reference the command column, including derived length/presence tests.
+Command inspection requires separate approval; returning only derived values does not remove
+that scope requirement. The
 proxy fields disclose configuration state without returning the credential identity or secret.
 
 ## Step 7 - Last Success, Owner, Database, and Replica
@@ -325,6 +324,9 @@ A missing owner principal is actionable evidence. A missing last-success row mea
 outcome is retained; it does not prove that the job has never succeeded. For T-SQL steps, a
 sysadmin owner generally causes execution under the SQL Server Agent service context; a
 non-sysadmin owner uses impersonation. Treat an unknown membership result as an evidence gap.
+This describes SQL execution context, not the filesystem identity for a backup or restore. Disk
+access uses the Database Engine service's operating-system account; job ownership and the history
+message alone do not identify that account. Verify it separately or report it as unknown.
 
 ### 7b - Target Database State, Access, and Local AG Role
 
@@ -483,7 +485,10 @@ evidence gap rather than substituting current DMV values.
 
 ## Step 10 - External Dependency Indicators
 
-This query classifies likely dependencies without returning full commands or credential values.
+This query reads only step configuration. Reuse those fields from Step 6 when already available.
+It does not inspect command contents. The separately authorized
+[command indicators](command-indicators.md) are optional and must be skipped when that scope is
+not approved or is expressly excluded.
 
 ```sql
 DECLARE @JobName sysname = N'{{JobNameSqlLiteral}}';
@@ -492,17 +497,9 @@ SELECT
     s.step_id,
     s.step_name,
     s.subsystem,
+    s.database_name,
     CASE WHEN s.output_file_name IS NULL OR s.output_file_name = N'' THEN 0 ELSE 1 END
-        AS has_output_file,
-    CASE WHEN s.command LIKE N'%\\%' THEN 1 ELSE 0 END AS may_use_unc_path,
-    CASE WHEN s.command LIKE N'%http://%' OR s.command LIKE N'%https://%' THEN 1 ELSE 0 END
-        AS may_use_external_endpoint,
-    CASE WHEN s.command LIKE N'%sp_send_dbmail%' THEN 1 ELSE 0 END AS may_use_database_mail,
-    CASE WHEN s.command LIKE N'%OPENQUERY%' OR s.command LIKE N'%EXEC% AT %'
-         THEN 1 ELSE 0 END AS may_use_linked_server,
-        CASE WHEN s.command LIKE N'%Password=%' OR s.command LIKE N'%Pwd=%'
-              OR s.command LIKE N'%Token=%' OR s.command LIKE N'%Secret=%'
-            THEN 1 ELSE 0 END AS contains_sensitive_value_marker
+        AS has_output_file
 FROM msdb.dbo.sysjobs AS j
 INNER JOIN msdb.dbo.sysjobsteps AS s
     ON s.job_id = j.job_id
@@ -510,8 +507,7 @@ WHERE j.name = @JobName
 ORDER BY s.step_id;
 ```
 
-The flags are indicators, not proof. The subsystem itself can imply SSIS, replication, PowerShell,
-CmdExec, or executable/package dependencies. Command text remains omitted regardless of the marker
-result because marker detection cannot prove that text is safe. Validate files, shares, linked
-servers, mail, packages, executables, and endpoints only through approved non-destructive checks
-under the effective execution identity.
+The subsystem can suggest SSIS, replication, PowerShell, CmdExec or executable/package dependencies.
+These metadata fields do not establish a particular path, endpoint or command behavior. Report
+unknowns instead of adding predicates against the command column. Validate established dependencies
+only through approved non-destructive checks under the effective execution identity.

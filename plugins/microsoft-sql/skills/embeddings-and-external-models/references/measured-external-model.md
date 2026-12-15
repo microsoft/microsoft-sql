@@ -78,7 +78,7 @@ credential on both engines.
 | Attempt | Cloud | Container |
 |---|---|---|
 | `IDENTITY = 'Managed Identity'` with no `SECRET` | `Msg 33047, Fail to obtain or decrypt secret for credential '<name>'` | `Msg 31644` |
-| `IDENTITY = 'Managed Identity'`, `SECRET = '{"resourceid":"https://cognitiveservices.azure.com"}'` | **Embedding returned** | `Msg 31644, Server Managed Identity is disabled for this instance of SQL Server. Use sp_configure 'allow server scoped db credentials' to enable it` |
+| `IDENTITY = 'Managed Identity'`, `SECRET = '{"resourceid":"https://cognitiveservices.azure.com"}'` | **Embedding returned** | On a host that resolves, the call ends the session: `Level 21, Cannot continue the execution because the session is in the kill state` (the server stays up). A build that refuses it instead: `Msg 31644, Server Managed Identity is disabled for this instance of SQL Server. Use sp_configure 'allow server scoped db credentials' to enable it` |
 | The `sp_configure` the container's message names | not applicable | `Msg 40510, Statement 'CONFIG' is not supported in this version of SQL Server` |
 
 The cloud path additionally needs a system assigned identity on the logical server and a role
@@ -155,12 +155,12 @@ END CATCH;
 
 ## Outbound rules in the container
 
-The same calls in the container behave differently, and the difference is not a subset
-relationship.
+The container enforces the cloud's allowlist; its other outbound rules are these.
 
 | Call | Container result |
 |---|---|
-| `sp_invoke_external_rest_endpoint` to `https://api.github.com/rate_limit` | **HTTP 200 with the full response body.** No allowlist |
+| `sp_invoke_external_rest_endpoint` to `https://api.github.com/rate_limit` | `Msg 31612, Connections to the domain api.github.com are not allowed`, before DNS: the same allowlist as the cloud (`api.openai.com`, `example.com`, `huggingface.co`, `management.azure.com` refused; `openai.azure.com`, `cognitiveservices.azure.com`, `blob.core.windows.net`, `azure-api.net` permitted) |
+| `https://localhost:11435/` or a private IP address such as `https://10.1.2.3/` | `Msg 31612`: not on the allowlist |
 | A `200` response whose body is not JSON | `Msg 11558, The @result JSON string could not be parsed` |
 | A supplied `User-Agent` header | replaced, with a warning that says so |
 | `http://` location | `Msg 31610, Accessing the external endpoint is only allowed via HTTPS` |
@@ -236,5 +236,5 @@ unembedded rows.
    missing `EXECUTE` grant looks like, and the object is right there in `sys.external_models`.
 5. **"Azure endpoints are allowed" is not the rule.** The resource manager and Cosmos DB endpoints
    are refused, and something outside `azure.com` entirely is allowed.
-6. **The container is not a subset of the cloud here.** It permits outbound calls the cloud refuses
-   and refuses an identity the cloud accepts.
+6. **The container is not the cloud here.** It enforces the same outbound allowlist, but refuses
+   an identity the cloud accepts: a managed identity call ends the session.

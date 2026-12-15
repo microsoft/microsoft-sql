@@ -26,7 +26,7 @@ SELECT TOP (1)
     , qs.total_worker_time / NULLIF(qs.execution_count, 0) / 1000   AS worker_time_per_exec_ms
     , qs.total_logical_reads / NULLIF(qs.execution_count, 0)        AS logical_reads_per_exec
     , qs.last_execution_time
-    , DB_NAME(st.dbid)                                              AS database_name
+    , DB_NAME(pa.dbid)                                              AS database_name
     , OBJECT_NAME(st.objectid, st.dbid)                             AS object_name
     , SUBSTRING(
           st.text
@@ -40,6 +40,9 @@ SELECT TOP (1)
 FROM sys.dm_exec_query_stats AS qs
 CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle)   AS st
 CROSS APPLY sys.dm_exec_query_plan(qs.plan_handle) AS qp
+OUTER APPLY (SELECT TRY_CONVERT(int, a.value) AS dbid          -- also set for ad hoc statements
+             FROM sys.dm_exec_plan_attributes(qs.plan_handle) AS a
+             WHERE a.attribute = N'dbid')                 AS pa
 WHERE qs.query_hash      = 0xHASH_FROM_PRIOR_STEP
   AND qs.query_plan_hash = 0xPLAN_HASH_FROM_PRIOR_STEP
 ORDER BY qs.last_execution_time DESC
@@ -50,6 +53,8 @@ Notes:
 - If `query_plan` is NULL, the plan was evicted or is too large to return via this DMV. Fall back
   to filtering on `query_hash` alone and re-run; if still NULL, report "plan unavailable" for
   that entry and analyze the text only.
+- A shape that Step 4 found in Query Store and that is no longer cached returns no row here:
+  inspect it with the Step 7 query of `references/step-4-query-store-cpu.md`.
 - For **currently executing** requests from Step 3 on SQL Server 2016 SP1 or later, use the
   observed `session_id` with `sys.dm_exec_query_statistics_xml({{SessionId}})` and filter its
   rows to the observed `request_id`. The function accepts a session ID, not a plan handle.

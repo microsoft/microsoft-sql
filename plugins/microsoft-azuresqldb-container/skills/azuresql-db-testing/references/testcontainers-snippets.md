@@ -3,14 +3,15 @@
 Per-language recipes that start a **real Azure SQL Database container** via the generic
 Testcontainers API, wait until it answers, provision `appdb`, hand the connection string to the
 test, and dispose after. Image is
-`sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest` (NOT the Testcontainers
-`MsSql` preset / `mcr.microsoft.com/mssql/server` SQL Server image). Every recipe assumes
-Docker is already authenticated to the private registry (`docker login ...`); see SKILL.md.
-On a non-x64 host, set the image platform to `linux/amd64` where noted.
+`mcr.microsoft.com/mssql/azure-sql-db-server:latest` (NOT the Testcontainers
+`MsSql` preset / `mcr.microsoft.com/mssql/server` SQL Server image). The image is public on
+Microsoft Container Registry, so no recipe signs in to a registry or carries registry
+credentials. It has native `linux/amd64` and `linux/arm64` variants and the container runtime
+picks the one that matches the host, so no recipe sets a platform.
 
 The engine is **not ready when the container starts**, and it does **not auto-create
 databases**: each recipe attaches a wait strategy and then runs
-`IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;` on a master connection. The host port is
+`IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;` on a master connection. The host port is
 random; each recipe reads the mapped port and builds
 `Server=localhost,<mappedPort>;Database=appdb;User Id=sa;Password=<sa-password>;TrustServerCertificate=true`.
 Every recipe reads `<sa-password>` from the `MSSQL_SA_PASSWORD` environment variable and stops if it
@@ -45,7 +46,7 @@ public sealed class AzureSqlFixture : IAsyncLifetime
     public async Task InitializeAsync()
     {
         var builder = new ContainerBuilder()
-            .WithImage("sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest")
+            .WithImage("mcr.microsoft.com/mssql/azure-sql-db-server:latest")
             .WithEnvironment("ACCEPT_EULA", "Y")
             .WithEnvironment("MSSQL_SA_PASSWORD", Sa)
             .WithPortBinding(1433, assignRandomHostPort: true)
@@ -53,9 +54,6 @@ public sealed class AzureSqlFixture : IAsyncLifetime
             .WithWaitStrategy(Wait.ForUnixContainer().UntilCommandIsCompleted(
                 "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost", "-U", "sa",
                 "-P", Sa, "-C", "-b", "-l", "2", "-Q", "SELECT 1"));
-
-        // On a non-x64 host, pin the platform:
-        // builder = builder.WithCreateParameterModifier(p => p.Platform = "linux/amd64");
 
         _container = builder.Build();
         await _container.StartAsync();
@@ -69,7 +67,7 @@ public sealed class AzureSqlFixture : IAsyncLifetime
         {
             await cx.OpenAsync();
             await using var cmd = cx.CreateCommand();
-            cmd.CommandText = "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;";
+            cmd.CommandText = "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;";
             await cmd.ExecuteNonQueryAsync();
         }
 
@@ -121,7 +119,7 @@ import sql from "mssql";
 
 const SA = process.env.MSSQL_SA_PASSWORD ?? "";
 if (!SA) throw new Error("Set MSSQL_SA_PASSWORD");
-const IMAGE = "sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest";
+const IMAGE = "mcr.microsoft.com/mssql/azure-sql-db-server:latest";
 
 export default async function globalSetup() {
   const container = await new GenericContainer(IMAGE)
@@ -133,7 +131,6 @@ export default async function globalSetup() {
         `/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P '${SA}' -C -b -l 2 -Q 'SELECT 1'`,
       ),
     )
-    // On a non-x64 host, pin the platform: .withPlatform("linux/amd64")
     .withStartupTimeout(120_000)
     .start();
 
@@ -149,7 +146,7 @@ export default async function globalSetup() {
     database: "master",
     options: { trustServerCertificate: true },
   });
-  await master.request().query("IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;");
+  await master.request().query("IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;");
   await master.close();
 
   (globalThis as any).__SQLDB__ = container;
@@ -202,7 +199,7 @@ import pytest
 from testcontainers.core.container import DockerContainer
 
 SA = os.environ["MSSQL_SA_PASSWORD"]  # KeyError when unset: no literal fallback
-IMAGE = "sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest"
+IMAGE = "mcr.microsoft.com/mssql/azure-sql-db-server:latest"
 
 
 def _odbc(host, port, database):
@@ -220,8 +217,6 @@ def sql_connection_string():
         .with_env("ACCEPT_EULA", "Y")
         .with_env("MSSQL_SA_PASSWORD", SA)
         .with_exposed_ports(1433)
-        # On a non-x64 host, pin the platform:
-        # .with_kwargs(platform="linux/amd64")
     )
     container.start()
     try:
@@ -242,7 +237,7 @@ def sql_connection_string():
 
         # Provision appdb on the master connection (the engine does not auto-create it).
         with pyodbc.connect(_odbc(host, port, "master"), autocommit=True) as cx:
-            cx.execute("IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;")
+            cx.execute("IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;")
 
         yield (
             f"Server={host},{port};Database=appdb;User Id=sa;Password={SA};"
@@ -289,7 +284,7 @@ class WidgetIT {
     private static final String SA = java.util.Objects.requireNonNull(
         System.getenv("MSSQL_SA_PASSWORD"), "Set MSSQL_SA_PASSWORD");
     private static final String IMAGE =
-        "sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest";
+        "mcr.microsoft.com/mssql/azure-sql-db-server:latest";
 
     @Container
     static final GenericContainer<?> ENGINE =
@@ -302,8 +297,6 @@ class WidgetIT {
                 "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P '" + SA
                     + "' -C -b -l 2 -Q 'SELECT 1'"))
             .withStartupTimeout(Duration.ofMinutes(2));
-    // On a non-x64 host, pin the platform via a custom image modifier or
-    // -Dtestcontainers... platform setting for your Docker environment.
 
     private static String url(String database) {
         return "jdbc:sqlserver://" + ENGINE.getHost() + ":" + ENGINE.getMappedPort(1433)
@@ -323,7 +316,7 @@ class WidgetIT {
         // Provision appdb on a master connection (the engine does not auto-create it).
         try (Connection cx = dataSource("master").getConnection();
              Statement st = cx.createStatement()) {
-            st.execute("IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;");
+            st.execute("IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;");
         }
     }
 

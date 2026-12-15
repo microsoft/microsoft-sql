@@ -25,7 +25,21 @@ SET NOEXEC OFF;
 GO
 ```
 
-`SET NOEXEC ON` compiles and resolves names but executes nothing (use `SET PARSEONLY ON` / `OFF` for a syntax-only check). Objects created earlier in the same script do not exist yet under `NOEXEC`, so later references to them report errors. **Never** send the script in a separate request on the assumption that `NOEXEC` is still on: if the tool does not keep the session, the DDL would execute.
+`SET NOEXEC ON` compiles each batch and executes nothing (use `SET PARSEONLY ON` / `OFF` for a syntax-only check). A clean pass shows that the script parses, that its data types exist, and that its queries name columns that exist on tables that exist. It does **not** show that the DDL would succeed: `NOEXEC` reports nothing for `ALTER TABLE` on a missing table, `ALTER COLUMN` or `CREATE INDEX` on a missing column, a column or table that already exists, a foreign key to a missing table, or rows that break a new constraint. Check those against the catalog and the data (see Checking a Schema Change Against What Exists). Nothing was executed, so a query that reads a column an earlier batch of the script would add reports an invalid column name. **Never** send the script in a separate request on the assumption that `NOEXEC` is still on: if the tool does not keep the session, the DDL would execute.
+
+## Checking a Schema Change Against What Exists
+
+To say whether an `ALTER` script would run on tables that already hold rows, check each statement against the catalog and the data, in script order (a later step can depend on what an earlier one creates). First read, for every column the script touches, its declared type, length, precision and nullability, and the indexes and constraints that use it. `sys.columns.max_length` is in **bytes**: an `nvarchar(120)` column shows 240, so a change to `nvarchar(200)` makes it longer, not shorter. Compare lengths in characters (`COLUMNPROPERTY(object_id, name, 'CharMaxLen')` or `INFORMATION_SCHEMA.COLUMNS.CHARACTER_MAXIMUM_LENGTH`); `-1` means `max`. The engine refuses:
+
+- **Foreign key**: the referenced columns are not a primary key, a unique constraint or a unique index (an ordinary index is not enough); the column differs from the referenced column in data type or length (`int` to `bigint` is refused); or a row has no parent, unless the key is added `WITH NOCHECK`. A `NULL` in the referencing column is not checked.
+- **Primary key, unique constraint, unique index**: a value repeats, or a primary key column allows `NULL`. Two `NULL`s repeat; a filtered unique index (`WHERE <column> IS NOT NULL`) leaves them out.
+- **`NOT NULL`**: `ALTER COLUMN ... NOT NULL` when a row holds `NULL`; `ADD <column> ... NOT NULL` with no default when the table has rows.
+- **`ALTER COLUMN` on a column in use**: a change of data type, precision or scale, or a shorter length, on a column that an index (as a key or an included column) or a primary key, unique, check or default constraint uses; a change from `NULL` to `NOT NULL` on an indexed column. Making a `varchar` or `nvarchar` column longer is accepted with the index or constraint in place.
+- **`DROP COLUMN`**: a default constraint, a check constraint or an index uses the column.
+- **Index key**: a `varchar(max)`, `nvarchar(max)` or `varbinary(max)` column. The same column is accepted in `INCLUDE`.
+- **Check constraint**: an existing row breaks it, unless it is added `WITH NOCHECK`.
+
+A foreign key or check constraint added `WITH NOCHECK` is not trusted (`is_not_trusted = 1` in `sys.foreign_keys` / `sys.check_constraints`) until `ALTER TABLE ... WITH CHECK CHECK CONSTRAINT` succeeds, which needs every row to comply.
 
 ## Computed Columns
 

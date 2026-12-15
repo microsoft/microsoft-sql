@@ -9,6 +9,9 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
     "mode": {
       "enum": [
         "advisor_handoff",
@@ -711,6 +714,14 @@
             "confidence"
           ],
           "properties": {
+            "knowledgeBaseVersion": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decisionRulesVersion": {
+              "type": "string",
+              "minLength": 1
+            },
             "sourceCommit": {
               "type": "string",
               "minLength": 1
@@ -985,6 +996,16 @@
             "$ref": "#/$defs/advisorMethodCandidate"
           },
           "description": "The methods the Advisor weighed, mirrored from the producer. When the user prefers a candidate marked available over the recommended one, its prerequisitePaths are what the plan resolves, so a handoff without this list cannot honour that choice. Both accepted shapes carry it because both stand in for the same run."
+        },
+        "knowledgeBaseVersion": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional provenance from a legacy Advisor handoff. Copy the supplied value to metadata.sourceAdvisor."
+        },
+        "decisionRulesVersion": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional provenance from a legacy Advisor handoff. Copy the supplied value to metadata.sourceAdvisor."
         },
         "evaluatedAt": {
           "type": "string",

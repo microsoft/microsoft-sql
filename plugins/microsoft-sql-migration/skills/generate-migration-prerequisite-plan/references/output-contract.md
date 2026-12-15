@@ -44,12 +44,15 @@ Overall status is derived, in this order, and the first branch that matches wins
   conditional prerequisite is `confirmed` or `not_applicable`, meaning each one that still applies
   carries an evidence record.
 
-Recommended items never block readiness.
+Recommended items never block readiness. Keep the legacy metadata values in every plan, including an unresolved plan. In handoff mode, also copy each supplied Advisor version into `sourceAdvisor`. A sender that omits a version has supplied no value to echo.
 
 ## 2. JSON object
 
 ```text
 metadata
+  schemaVersion                      1.0
+  prerequisiteKnowledgeBaseVersion   v1.11 (legacy wire value)
+  pathCatalogVersion                 1.0
   evaluatedAt
   mode
   language

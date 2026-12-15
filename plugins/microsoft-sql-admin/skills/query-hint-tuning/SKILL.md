@@ -48,8 +48,9 @@ With the SQL Tools MCP server, `CollectHintCandidates` and
 `DetermineBestHintFromCandidates` are available; keep their phases separate:
 estimated distinct-plan discovery first, actual measurement only when the
 eligible workload is explicitly authorized. Reuse candidate plans; do not
-execute every syntactic hint when several produce the same plan. Missing or zero
-runtime totals mean the metric is unavailable.
+execute every syntactic hint when several produce the same plan, apart from the
+parallelism and memory grant hints described under Interpret results. Missing or
+zero runtime totals mean the metric is unavailable.
 
 ## Workflow
 
@@ -87,22 +88,23 @@ GO
 Nothing is executed while `SHOWPLAN_XML` is on. **Never** send the queries in a separate request on the assumption that `SHOWPLAN_XML` is still on: if the tool does not keep the session, they would execute. From each returned showplan, read `QueryPlanHash` and `StatementSubTreeCost` on the `StmtSimple` element. If a variant returns an error (for example, "Query processor could not produce a query plan because of the hints defined in this query"), record the hint as invalid and continue.
 
 **Interpret results:**
-- Filter to only hints with **distinct plan hashes** (different from baseline). If several hints produce the same new plan hash, keep them grouped as one distinct plan.
+- Filter to only hints with **distinct plan hashes** (different from baseline). If several hints produce the same new plan hash, keep them grouped as one distinct plan: Phase 2 runs one hint of the group, and its measurement is reported for every hint in the group. If the group's estimated plans differ in `SerialDesiredMemory` on `MemoryGrantInfo`, measure each of those hints on its own instead.
+- `QueryPlanHash` does not include the degree of parallelism or the memory grant. A hint that changes only those (a `MAXDOP` value on a parallel plan, `MIN_GRANT_PERCENT`, `MAX_GRANT_PERCENT`) keeps the baseline's hash and can still change elapsed and CPU time: keep each such hint as a distinct-plan candidate of its own.
 - Report the best hint by **estimated cost** from the candidates with distinct plans.
-- Also list hints that were tried but produced the same plan as baseline (no effect), and hints for which the optimizer could not produce a plan (invalid).
+- Also list the other hints that were tried but produced the same plan as baseline (no plan change), and hints for which the optimizer could not produce a plan (invalid).
 
-If no hints produce distinct plans, report that and end hint tuning without running Phase 2. Return to the calling workflow, including Full Analysis and its final report, or conclude the standalone request.
+If there are no distinct-plan candidates, report that and end hint tuning without running Phase 2. Return to the calling workflow, including Full Analysis and its final report, or conclude the standalone request.
 
-If distinct-plan candidates exist, after reporting Phase 1 results, ask:
+If distinct-plan candidates exist and the user has not already explicitly authorized running the query, after reporting Phase 1 results, ask:
 > "Would you like me to execute the query with these hints to measure actual runtime performance? This will run the query multiple times against the database."
 
 ### Phase 2: Find the Best Hint (requires user permission — executes the query)
 
-**Always ask for user permission before proceeding**, as this phase executes the query multiple times against the database and may be long-running or resource-intensive.
+**Ask for user permission before proceeding, unless the user has already explicitly authorized running the query**, as this phase executes the query multiple times against the database and may be long-running or resource-intensive. Honor authorization already given instead of asking again.
 
 **If the user declines, do NOT execute anything.** Present only the Phase 1 estimated cost results.
 
-If the user agrees, measure the baseline and ALL hints with distinct plans from Phase 1 (do not discard any based on estimated cost), with a minimum percentage gain of 50 (configurable):
+If the user agrees or has already authorized it, measure the baseline and ALL distinct-plan candidates from Phase 1 (do not discard any based on estimated cost), with a minimum percentage gain of 50 (configurable):
 
 1. For each variant (baseline first), execute it with actual-plan capture:
 
@@ -146,7 +148,7 @@ Present results in this format. Fill every `<...>` field from this run's plans a
 | No hint (baseline) | <QueryPlanHash> | <StatementSubTreeCost> | — |
 | <hint with a distinct plan> | <QueryPlanHash> | <StatementSubTreeCost> | <n>% lower / higher (estimated) |
 
-Hints with same plan as baseline (no effect): <hints, or none>
+Hints with same plan as baseline (no plan change): <hints, or none>
 Hints with no plan (the optimizer could not produce one): <hints, or none>
 
 **Best by Estimated Cost:** `OPTION (<hint>)` — <n>% lower estimated cost. Runtime speedup is **not** guaranteed; run Phase 2 to confirm actual elapsed-time improvement (requires explicit user consent to execute).
@@ -157,13 +159,14 @@ Hints with no plan (the optimizer could not produce one): <hints, or none>
 |------|-------------|----------|---------------|-------------|
 | No hint (baseline) | <ms> | <ms> | <reads> | — |
 | <hint> | <ms> | <ms> | <reads> | <n>% faster / slower |
+| <hint grouped with the one above> | same plan as <hint>, not run separately | | | <n>% faster / slower |
 
 **Best by Elapsed Time:** `OPTION (<hint>)` — reduces elapsed time by <n>% (recommend it only at or above the minimum gain)
 ```
 
 ## Important Notes
 
-- Do not present any recommendation other than the measured results from this procedure, unless user specifically asks.
+- Do not present any recommendation other than the measured results from this procedure, unless user specifically asks. A hint grouped with a measured hint has that measurement: recommend or reject it with its group.
 - Report the time spent on each phase so users understand the time investment.
 - Tell the user that QHRT helps identify potentially useful hints, but a DBA should use their judgment before applying hints in production.
 

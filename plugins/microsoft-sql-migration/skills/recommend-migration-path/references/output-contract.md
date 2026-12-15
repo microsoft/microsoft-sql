@@ -59,7 +59,8 @@ to read the schema to learn a vocabulary the contract was supposed to publish.
 
 ```text
 metadata
-  sourceCommit            (when known)
+  knowledgeBaseVersion, decisionRulesVersion    v3.15 (legacy wire values)
+  sourceCommit            (actual bundle commit, when known)
   evaluatedAt
   recommendationStatus    = provisional
   confidence              = low | medium

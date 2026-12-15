@@ -45,8 +45,7 @@ This knowledge base begins after a migration target and method have been selecte
 selection into a sourced readiness plan. It does not select the destination, deploy resources,
 change configuration, execute migration, remediate findings or certify production readiness.
 
-Its coverage is **versioned and bounded**: it answers for the method-and-target combinations the
-companion Advisor matrix marks as supported at the version recorded above. It is not a claim to
+Its coverage follows the method-and-target combinations the bundled companion Advisor matrix marks as supported. It is not a claim to
 enumerate every migration option Microsoft publishes, and a route absent from that matrix is
 absent from this document rather than unsupported by Microsoft.
 
@@ -272,7 +271,7 @@ Use when Azure VM replicas are added to or replace replicas in one WSFC availabi
 
 | ID | Prerequisite | Type | Blocking | Owner | Applicability | Evidence required | Official source | Verified |
 | --- | --- | --- | :---: | --- | --- | --- | --- | --- |
-| P11-001 | Assess and remediate unsupported schema, instance-scoped dependencies, three-part names (they can stay only when the target databases share one Hyperscale elastic pool under the approved cross-database limited preview), security objects and data types before export/import. | required | Yes | Database developer | P11 | Compatibility assessment and successful schema deployment test | [Azure SQL Database migration overview](https://learn.microsoft.com/en-us/data-migration/sql-server/database/overview) | 2026-11-23 |
+| P11-001 | Assess unsupported schema, instance-scoped dependencies, security objects and data types before export/import. Inventory cross-database three-part names. On SQL Managed Instance or SQL Server on a VM, same-instance references can remain after the dependent databases and permissions are restored. Test export, import order and name resolution. For Azure SQL Database, refactor unless the customer accepts and has approval for the limited preview for reads within one Hyperscale elastic pool on the same logical server. Check other target variants against their own supported surface. | required | Yes | Database developer | P11 | Compatibility assessment and successful schema deployment test | [Azure SQL feature comparison](https://learn.microsoft.com/en-us/azure/azure-sql/database/features-comparison) | 2026-12-03 |
 | P11-002 | Produce a transactionally consistent export by preventing writes or using a transactionally consistent copy; treat a live export without consistency control as unsafe. | required | Yes | DBA | P11 | Export procedure and consistency evidence | [Export a BACPAC with SqlPackage](https://learn.microsoft.com/en-us/sql/tools/sqlpackage/sqlpackage-export) | 2026-08-13 |
 | P11-003 | Use a current supported SqlPackage version and a workstation/agent with sufficient local disk, memory and execution time; do not rely on portal import/export for large workloads without testing. | required | Yes | Migration engineer | P11 | Tool version and full-scale rehearsal metrics | [SqlPackage](https://learn.microsoft.com/en-us/sql/tools/sqlpackage/sqlpackage) | 2026-08-13 |
 | P11-004 | Prove source and target authentication and the target's network reachability, through its Azure SQL firewall or private connectivity where it has them, from the host or service that runs the import. | required | Yes | Network and security owners | P11 | Sanitized connection tests from the import host or service | [Import a BACPAC to Azure SQL Database](https://learn.microsoft.com/en-us/azure/azure-sql/database/database-import) | 2026-11-23 |

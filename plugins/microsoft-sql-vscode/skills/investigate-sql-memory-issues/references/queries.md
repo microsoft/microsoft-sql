@@ -143,9 +143,13 @@ Shows sessions that currently hold or are waiting for memory grants. Sessions wi
 SELECT TOP ({{TopN}})
       mg.session_id
     , mg.request_id
+    , s.host_name
+    , DB_NAME(r.database_id)                                AS database_name
+    , OBJECT_NAME(st.objectid, st.dbid)                     AS object_name
     , r.status                                              AS request_status
     , r.wait_type
     , r.wait_time                                           AS wait_time_ms
+    , r.blocking_session_id
     , mg.requested_memory_kb
     , mg.granted_memory_kb
     , mg.required_memory_kb
@@ -154,8 +158,9 @@ SELECT TOP ({{TopN}})
     , mg.ideal_memory_kb
     , CASE
         WHEN mg.grant_time IS NULL THEN 'WAITING for grant'
-        WHEN mg.granted_memory_kb < mg.required_memory_kb THEN 'UNDER-GRANTED (spill likely)'
-        WHEN mg.max_used_memory_kb < mg.granted_memory_kb * 0.2 THEN 'OVER-GRANTED (wasting memory)'
+        WHEN mg.granted_memory_kb >= {{MinGrantKB}}
+             AND mg.max_used_memory_kb < mg.granted_memory_kb * 0.2 THEN 'OVER-GRANTED (wasting memory)'
+        WHEN mg.max_used_memory_kb >= mg.granted_memory_kb THEN 'USED ITS WHOLE GRANT (check Step 6 for spills)'
         ELSE 'Normal'
       END                                                   AS grant_assessment
     , mg.wait_time_ms                                       AS grant_wait_time_ms
@@ -173,6 +178,9 @@ FROM sys.dm_exec_query_memory_grants AS mg
 LEFT JOIN sys.dm_exec_requests AS r
     ON mg.session_id = r.session_id
     AND mg.request_id = r.request_id
+LEFT JOIN sys.dm_exec_sessions AS s
+    ON mg.session_id = s.session_id
+OUTER APPLY sys.dm_exec_sql_text(mg.sql_handle) AS st
 WHERE mg.session_id <> @@SPID
 ORDER BY
     CASE WHEN mg.grant_time IS NULL THEN 0 ELSE 1 END,  -- waiters first
@@ -182,8 +190,10 @@ OPTION (MAXDOP 1);
 
 **Interpreting results:**
 - `grant_time IS NULL` → Session is waiting for a memory grant (`RESOURCE_SEMAPHORE` wait)
-- `granted_memory_kb < required_memory_kb` → Hash/sort spill to tempdb is likely
-- `max_used_memory_kb < granted_memory_kb * 0.2` → Query was over-granted; wastes memory for other queries
+- `max_used_memory_kb >= granted_memory_kb` → The query used its whole grant and may be spilling to tempdb; confirm with `total_spills` in Step 6. (A grant is never smaller than `required_memory_kb`, so comparing those two cannot show a spill.)
+- `max_used_memory_kb < granted_memory_kb * 0.2` on a grant of at least `MinGrantKB` → Query was over-granted; wastes memory for other queries. Judge this only for a request that has run long enough to have done its sort or hash (`elapsed_time_ms`); a minimum-size grant (about 1 MB) is never an over-grant
+- `grant_time` set and `wait_type` like `LCK_M_%` → The session has its memory and is blocked by `blocking_session_id`. It keeps the grant for as long as it is blocked: the cause is the blocker, not memory
+- `host_name`, `database_name`, `object_name` → Whose queries these are. The view is server-wide; keep to the database or host the user asked about
 - `grant_wait_time_ms > 0` → Query had to wait before receiving its grant
 - `wait_type = 'RESOURCE_SEMAPHORE'` → Confirms grant wait is the bottleneck
 
@@ -302,10 +312,13 @@ BEGIN
     -- SQL 2017+ / Azure SQL: grant_kb, used_grant_kb, ideal_grant_kb, spills available
     EXEC sp_executesql N'
     SELECT TOP ({{TopN}})
-          qs.query_hash
+          DB_NAME(st.dbid)                                      AS database_name
+        , OBJECT_NAME(st.objectid, st.dbid)                     AS object_name
+        , qs.query_hash
         , qs.query_plan_hash
         , qs.execution_count
         , CONVERT(DECIMAL(10,2), qs.max_grant_kb / 1024.0)     AS max_grant_mb
+        , CONVERT(DECIMAL(10,2), qs.last_grant_kb / 1024.0)    AS last_grant_mb
         , CONVERT(DECIMAL(10,2), qs.min_grant_kb / 1024.0)     AS min_grant_mb
         , CONVERT(DECIMAL(10,2),
             (qs.total_grant_kb / NULLIF(qs.execution_count, 0))
@@ -319,10 +332,10 @@ BEGIN
             (qs.total_ideal_grant_kb / NULLIF(qs.execution_count, 0))
             / 1024.0)                                           AS avg_ideal_grant_mb
         , CASE
-            WHEN qs.max_used_grant_kb < qs.max_grant_kb * 0.2
-                THEN ''OVER-GRANTED: using < 20% of granted memory''
             WHEN qs.total_spills > 0
                 THEN ''UNDER-GRANTED: spills detected''
+            WHEN qs.max_used_grant_kb < qs.max_grant_kb * 0.2
+                THEN ''OVER-GRANTED: using < 20% of granted memory''
             ELSE ''Normal''
           END                                                   AS grant_efficiency
         , qs.total_spills
@@ -330,10 +343,14 @@ BEGIN
         , qs.total_worker_time / 1000                           AS total_cpu_time_ms
         , qs.total_logical_reads
         , qs.last_execution_time
+        , LEFT(SUBSTRING(st.text, qs.statement_start_offset / 2 + 1,
+            (CASE WHEN qs.statement_end_offset = -1 THEN DATALENGTH(st.text) ELSE qs.statement_end_offset END
+             - qs.statement_start_offset) / 2 + 1), 200)        AS statement_text
     FROM sys.dm_exec_query_stats AS qs
-    WHERE qs.max_grant_kb > {{MinGrantKB}}
+    CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
+    WHERE (qs.max_grant_kb > {{MinGrantKB}} OR qs.total_spills > 0)
       AND qs.last_execution_time >= DATEADD(HOUR, -{{HistoryLookbackHours}}, SYSDATETIME())
-    ORDER BY qs.max_grant_kb DESC
+    ORDER BY CASE WHEN qs.total_spills > 0 THEN 0 ELSE 1 END, qs.max_grant_kb DESC
     OPTION (MAXDOP 1);';
 END
 ELSE
@@ -358,8 +375,14 @@ END
 - `max_used_grant_mb` much smaller than `max_grant_mb` → Query is over-requesting memory. Consider
   adding `OPTION (MAX_GRANT_PERCENT = N)` to limit the grant, or update statistics so the optimizer
   produces better cardinality estimates.
-- `total_spills > 0` → Query was under-granted and spilled to tempdb. Consider updating statistics,
-  adding appropriate indexes, or using `OPTION (MIN_GRANT_PERCENT = N)` to ensure a minimum grant.
+- `total_spills > 0` → Query was under-granted and spilled to tempdb. Rows with spills are listed first
+  and are not filtered by `MinGrantKB`: a spilling statement usually has a small grant (often 1 MB, from
+  an estimate of one row, as for a table variable below compatibility level 150). Consider updating
+  statistics, adding appropriate indexes, or using `OPTION (MIN_GRANT_PERCENT = N)` to ensure a minimum grant.
+- `last_grant_mb` much smaller than `max_grant_mb` → Memory grant feedback has already corrected the grant;
+  the maximum is the first execution. Do not report it as a current over-grant.
+- `database_name` and `object_name` are NULL for ad hoc statements. The view is server-wide; keep to the
+  database the user asked about.
 - High `execution_count` with large grants → Cumulative memory pressure from a frequently-executed query.
 
 **Note:** The full query (with `total_spills`, `max_spills`, `total_grant_kb`, `total_used_grant_kb`, `total_ideal_grant_kb`)
@@ -389,11 +412,13 @@ BEGIN
         , COUNT(DISTINCT p.plan_id)                             AS plan_count
         , SUM(rs.count_executions)                              AS total_executions
         , CONVERT(DECIMAL(10,2),
-            AVG(rs.avg_query_max_used_memory) * 8.0 / 1024.0)  AS avg_max_used_memory_mb
+            AVG(rs.avg_query_max_used_memory) * 8.0 / 1024.0)  AS avg_grant_mb
         , CONVERT(DECIMAL(10,2),
-            MAX(rs.max_query_max_used_memory) * 8.0 / 1024.0)  AS max_used_memory_mb
+            MAX(rs.max_query_max_used_memory) * 8.0 / 1024.0)  AS max_grant_mb
         , CONVERT(DECIMAL(10,2),
-            MIN(rs.min_query_max_used_memory) * 8.0 / 1024.0)  AS min_used_memory_mb
+            MIN(rs.min_query_max_used_memory) * 8.0 / 1024.0)  AS min_grant_mb
+        , CONVERT(DECIMAL(10,2),
+            AVG(rs.avg_tempdb_space_used) * 8.0 / 1024.0)      AS avg_tempdb_mb  -- SQL Server 2017+ / Azure SQL
         , CONVERT(DECIMAL(10,2),
             AVG(rs.avg_cpu_time) / 1000.0)                      AS avg_cpu_time_ms
         , CONVERT(DECIMAL(10,2),
@@ -408,7 +433,8 @@ BEGIN
         ON p.query_id = q.query_id
     WHERE i.end_time >= DATEADD(HOUR, -{{HistoryLookbackHours}}, SYSUTCDATETIME())
     GROUP BY q.query_hash
-    HAVING AVG(rs.avg_query_max_used_memory) * 8.0 / 1024.0 > 5  -- > 5 MB average
+    HAVING AVG(rs.avg_query_max_used_memory) * 8.0 / 1024.0 > 5  -- > 5 MB average grant
+        OR (AVG(rs.avg_query_max_used_memory) > 0 AND AVG(rs.avg_tempdb_space_used) > 0)  -- a grant and tempdb use: a spill
     ORDER BY AVG(rs.avg_query_max_used_memory) DESC
     OPTION (MAXDOP 1, MAX_GRANT_PERCENT = 5);
 END
@@ -436,15 +462,18 @@ BEGIN
     SELECT TOP ({{TopN}})
           q.query_id
         , p.plan_id
+        , OBJECT_NAME(q.object_id)                              AS object_name
         , q.query_hash
         , p.query_plan_hash
         , SUM(rs.count_executions)                              AS total_executions
         , CONVERT(DECIMAL(10,2),
-            AVG(rs.avg_query_max_used_memory) * 8.0 / 1024.0)  AS avg_max_used_memory_mb
+            AVG(rs.avg_query_max_used_memory) * 8.0 / 1024.0)  AS avg_grant_mb
         , CONVERT(DECIMAL(10,2),
-            MAX(rs.max_query_max_used_memory) * 8.0 / 1024.0)  AS max_used_memory_mb
+            MAX(rs.max_query_max_used_memory) * 8.0 / 1024.0)  AS max_grant_mb
         , CONVERT(DECIMAL(10,2),
-            MIN(rs.min_query_max_used_memory) * 8.0 / 1024.0)  AS min_used_memory_mb
+            MIN(rs.min_query_max_used_memory) * 8.0 / 1024.0)  AS min_grant_mb
+        , CONVERT(DECIMAL(10,2),
+            AVG(rs.avg_tempdb_space_used) * 8.0 / 1024.0)      AS avg_tempdb_mb  -- SQL Server 2017+ / Azure SQL
         , CONVERT(DECIMAL(10,2),
             AVG(rs.avg_cpu_time) / 1000.0)                      AS avg_cpu_time_ms
         , CONVERT(DECIMAL(10,2),
@@ -459,8 +488,9 @@ BEGIN
     JOIN sys.query_store_query AS q
         ON p.query_id = q.query_id
     WHERE i.end_time >= DATEADD(HOUR, -{{HistoryLookbackHours}}, SYSUTCDATETIME())
-    GROUP BY q.query_id, p.plan_id, q.query_hash, p.query_plan_hash, p.is_forced_plan
-    HAVING AVG(rs.avg_query_max_used_memory) * 8.0 / 1024.0 > 5  -- > 5 MB average
+    GROUP BY q.query_id, p.plan_id, q.object_id, q.query_hash, p.query_plan_hash, p.is_forced_plan
+    HAVING AVG(rs.avg_query_max_used_memory) * 8.0 / 1024.0 > 5  -- > 5 MB average grant
+        OR (AVG(rs.avg_query_max_used_memory) > 0 AND AVG(rs.avg_tempdb_space_used) > 0)  -- a grant and tempdb use: a spill
     ORDER BY AVG(rs.avg_query_max_used_memory) DESC
     OPTION (MAXDOP 1, MAX_GRANT_PERCENT = 5);
 END
@@ -475,7 +505,13 @@ END
 ```
 
 **Interpreting results:**
-- High `avg_max_used_memory_mb` with high `total_executions` → Major cumulative memory consumer
+- High `avg_grant_mb` with high `total_executions` → Major cumulative memory grant consumer. These columns
+  come from Query Store's `*_query_max_used_memory`, which records the memory **grant** (in 8 KB pages), not
+  the memory used. Query Store does not record use: compare Step 6 (`max_used_grant_mb`) or the live Step 3
+  before calling a grant wasted
+- `avg_tempdb_mb > 0` on a statement that has a grant → Its sort or hash spilled. A small grant (about 1 MB)
+  with far more rows than the plan estimated is the usual picture. A statement with tempdb use and no grant
+  fills a temporary table or a table variable; that is not a spill
 - `plan_count > 1` (hash version) → Multiple plans for the same query shape — check for parameter
   sniffing causing different grant sizes across plans
 - `is_forced_plan = 1` (ID version) → A plan is being forced — verify it has an appropriate memory grant

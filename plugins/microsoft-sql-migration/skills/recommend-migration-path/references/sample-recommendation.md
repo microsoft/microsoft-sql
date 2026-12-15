@@ -157,7 +157,8 @@ one over the recommendation.
 ```json
 {
   "metadata": {
-    "sourceCommit": "bundled",
+    "knowledgeBaseVersion": "v3.15",
+    "decisionRulesVersion": "v3.15",
     "evaluatedAt": "2026-09-09T18:20:00Z",
     "recommendationStatus": "provisional",
     "confidence": "low"

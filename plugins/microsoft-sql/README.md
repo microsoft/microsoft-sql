@@ -18,7 +18,7 @@ is published in [`microsoft/microsoft-sql`](https://github.com/microsoft/microso
 | `azuresql-db-connections` | Use when hardening an app's data layer: connections drop or time out under load, add pooling and retry with backoff for transient faults, Max Pool Size. |
 | `azuresql-db-container` | Use when running Azure SQL Database or any SQL/mssql container locally for dev or CI. |
 | `azuresql-db-dab` | Use when asked for an API over existing tables ('give me an API for this database', REST and GraphQL without code), or to run a local Data API builder endpoint on the Azure SQL Database container. |
-| `azuresql-db-faq` | Use when asking what the local Azure SQL Database container (Private Preview) supports or why it differs from the cloud. |
+| `azuresql-db-faq` | Use when asking what the local Azure SQL Database container (public preview) supports or why it differs from the cloud. |
 | `azuresql-db-feedback` | Use when an azuresql-db-* skill or the Azure SQL Database container misbehaved, lacks something, or you worked around it. |
 | `azuresql-db-from-sql-server` | Use when a project runs mcr.microsoft.com/mssql/server in Docker or compose and local dev should behave like Azure SQL Database. |
 | `azuresql-db-functions` | Use when building a serverless CRUD API or reacting to row changes with Azure Functions on the local Azure SQL Database container. |
@@ -32,16 +32,17 @@ is published in [`microsoft/microsoft-sql`](https://github.com/microsoft/microso
 | `azuresql-db-testing` | Use when integration tests start the Azure SQL Database container from code with Testcontainers. |
 | `build-app-on-azure-sql` | Use when starting a new app on Azure SQL Database: choose a stack and go from resource group to first request without storing a password. |
 | `bulk-load-and-bulk-copy` | Use when loading a large file or many rows into an Azure SQL Database table fast. |
-| `connect-from-dotnet` | Use when connecting a .NET app to Azure SQL Database with Microsoft.Data.SqlClient. |
-| `connect-from-python` | Use when connecting Python to Azure SQL Database: mssql-python or pyodbc, the ODBC driver, 'data source name not found', driver missing in a container image, Entra tokens. |
+| `connect-from-dotnet` | Connect a .NET app to Azure SQL Database with Microsoft.Data.SqlClient. |
+| `connect-from-python` | Connect a Python app to Azure SQL Database with mssql-python or pyodbc. |
 | `connect-from-typescript-and-node` | Use when connecting Node.js or TypeScript to Azure SQL Database with mssql. |
-| `connect-to-azure-sql` | Use when connecting an app to Azure SQL Database: which driver, what goes in the connection string, retry, a first connection that fails then works (40613), certificate errors or TrustServerCertificate. |
+| `connect-to-azure-sql` | Use when connecting an app to Azure SQL Database: driver choice, JDBC, Go, native ODBC, OLE DB or PHP connection issues, certificate errors, pooling, or retry after 40613. |
 | `dab-mcp-endpoint` | Use when connecting an AI agent to a hosted Data API builder MCP endpoint, writing its server description, making its tools read-only, or diagnosing role, tool, permission or session failures. |
 | `dab-rest-and-graphql` | Use when a Data API builder config may expose more than intended, or to set roles and inheritance, row policies, relationships, a passwordless Azure SQL connection, or autoentities patterns that replace hundreds of hand-written entities in dab-config.json. |
 | `deploy-app-to-azure` | Use when deploying an app and its Azure SQL Database with azd. |
 | `deploy-dab-to-azure` | Use when deploying Data API builder to Azure Container Apps, or a deployed DAB app shows identity, health (403), host (MCP 403), scaling or startup failures. |
 | `design-azure-sql-schema` | Use when creating, reviewing or porting tables for Azure SQL Database. |
 | `dev-container-templates` | Use when starting from the microsoft/azuresql-devcontainers templates (.NET, Aspire, Node, Python) or they misbehave. |
+| `dotnet-sqlclient-upgrade` | Use when updating Microsoft.Data.SqlClient or migrating an existing .NET app from System.Data.SqlClient. |
 | `ef-core-azure-sql` | Use when EF Core targets Azure SQL Database: EnableRetryOnFailure, 'does not support user-initiated transactions', duplicate rows after a retry, UseAzureSql or UseSqlServer, AsSplitQuery, JSON columns. |
 | `embeddings-and-external-models` | Use when generating embeddings in Azure SQL Database or reviewing that setup. |
 | `entra-id-auth` | Use when setting up passwordless Microsoft Entra ID or managed identity access to Azure SQL Database or the container (CREATE USER FROM EXTERNAL PROVIDER), or it fails. |

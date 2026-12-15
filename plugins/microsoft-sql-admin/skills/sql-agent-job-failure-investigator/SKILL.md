@@ -132,9 +132,10 @@ evidence gap when the expected occurrence cannot be reconstructed reliably.
 ### Step 6: Review Step Execution Context and Failure Flow
 
 Run Step 6. Check each step's subsystem, target database, proxy, retries, output logging, and
-on-failure action. Command text is intentionally omitted. Never retrieve or display step commands
-unless the user explicitly approves that sensitive evidence collection because even a short prefix
-can contain credentials, tokens, or connection-string values.
+on-failure action. This metadata query does not inspect the command column. Permission to read
+history messages does not authorize inspecting command contents, including length, presence,
+keyword or dependency tests. Use the optional command inspection only when the user explicitly
+approves that scope; even a short command prefix can contain credentials, tokens or connection strings.
 
 ### Step 7: Validate Last Success, Owner, Database, and Replica
 
@@ -159,10 +160,25 @@ pressure only when timestamped evidence overlaps the failure window.
 
 ### Step 10: Identify External Dependencies
 
-Use Step 10's non-revealing indicators to identify likely files, shares, linked servers,
-Database Mail, packages, executables, replication components, or external endpoints. Validate each
+Use Step 10's metadata-only query, or reuse the subsystem/output configuration already obtained
+in Step 6. A subsystem can suggest a dependency family, but it does not identify specific files,
+shares, linked servers, Database Mail use or endpoints. Command-derived indicators are an optional,
+separately authorized step in [references/command-indicators.md](references/command-indicators.md).
+Do not run that reference when command inspection is absent from or excluded by the approved scope.
+Continue the authorized investigation and report the resulting evidence gap; optional dependency
+detail does not require pausing for user input. Validate each established
 dependency under the effective execution identity through an approved, non-destructive check.
-Never reveal credential values or retrieve command text merely to discover dependencies.
+Identify the account that performs the failed operation: for `BACKUP` or `RESTORE` to/from disk,
+filesystem access belongs to the **Database Engine service's operating-system identity**, not
+necessarily the job owner, Agent service account, proxy, or history's "Executed as user" label.
+On Linux or in a container, verify the SQL Server process identity and mounted path; do not infer a
+Windows filesystem account from job-history text. If that identity is unavailable, report it as
+unknown and have the platform owner verify access before recommending a specific permission grant.
+Continue the diagnosis and record that follow-up; an unknown filesystem identity does not require
+pausing the read-only investigation for user input.
+Never reveal credential values or inspect command contents merely to discover dependencies.
+If authorized command-derived checks ran, disclose that inspection; returning only flags does
+not justify claiming that command contents were never accessed.
 
 ## Safety and Interpretation Rules
 

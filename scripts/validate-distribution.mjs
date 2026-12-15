@@ -63,6 +63,7 @@ const expectedSkills = {
     "deploy-dab-to-azure",
     "design-azure-sql-schema",
     "dev-container-templates",
+    "dotnet-sqlclient-upgrade",
     "ef-core-azure-sql",
     "embeddings-and-external-models",
     "entra-id-auth",

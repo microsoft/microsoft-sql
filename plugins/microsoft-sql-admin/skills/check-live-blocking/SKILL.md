@@ -74,17 +74,12 @@ SELECT TOP (50)
     r.wait_resource AS [Wait Resource],
     r.start_time AS [Request Start Time],
     DATEDIFF(SECOND, r.start_time, GETDATE()) AS [Elapsed Seconds],
-    r.open_transaction_count AS [Open Transactions],    r.query_hash AS [Query Hash],
+    r.open_transaction_count AS [Open Transactions],
+    r.query_hash AS [Query Hash],
     r.plan_handle AS [Plan Handle]
 FROM sys.dm_exec_sessions s
-INNER JOIN sys.dm_exec_connections c
-    ON s.session_id = c.session_id
 INNER JOIN sys.dm_exec_requests r
     ON s.session_id = r.session_id
-    AND (
-        r.connection_id IS NULL
-        OR r.connection_id = c.connection_id
-        )
 WHERE s.is_user_process = 1
     AND r.blocking_session_id <> 0
 OPTION (MAXDOP 1, USE HINT ('FORCE_DEFAULT_CARDINALITY_ESTIMATION','QUERY_OPTIMIZER_COMPATIBILITY_LEVEL_160','ENABLE_QUERY_OPTIMIZER_HOTFIXES'))
@@ -107,17 +102,20 @@ SELECT TOP (50)
     r.command AS [Current Command],
     r.wait_type AS [Current Wait Type],
     r.status AS [Request Status],
-    c.connect_time AS [Connect Time],    COALESCE(r.query_hash, CAST(c.most_recent_sql_handle AS VARBINARY(8))) AS [Query Hash],
+    c.connect_time AS [Connect Time],
+    r.query_hash AS [Current Query Hash],
     blocked_counts.BlockedSessionCount AS [Sessions Blocked]
 FROM sys.dm_exec_sessions s
-INNER JOIN sys.dm_exec_connections c
-    ON s.session_id = c.session_id
 LEFT JOIN sys.dm_exec_requests r
     ON s.session_id = r.session_id
+LEFT JOIN sys.dm_exec_connections c
+    ON c.session_id = s.session_id
+    AND (c.connection_id = r.connection_id
+         OR (r.connection_id IS NULL AND c.parent_connection_id IS NULL))
 INNER JOIN (
-    SELECT blocking_session_id, COUNT(*) AS BlockedSessionCount
+    SELECT blocking_session_id, COUNT(DISTINCT session_id) AS BlockedSessionCount
     FROM sys.dm_exec_requests
-    WHERE blocking_session_id <> 0
+    WHERE blocking_session_id > 0
     GROUP BY blocking_session_id
 ) blocked_counts ON s.session_id = blocked_counts.blocking_session_id
 WHERE NOT EXISTS (
@@ -135,11 +133,13 @@ OPTION (MAXDOP 1, USE HINT ('FORCE_DEFAULT_CARDINALITY_ESTIMATION','QUERY_OPTIMI
 ;WITH BlockingChain AS (
     SELECT
         r.session_id,
+        r.request_id,
         r.blocking_session_id,
         0 AS chain_level,
         CAST(CAST(r.blocking_session_id AS VARCHAR(10)) + ' -> ' + CAST(r.session_id AS VARCHAR(10)) AS VARCHAR(4000)) AS blocking_chain
     FROM sys.dm_exec_requests r
-    WHERE r.blocking_session_id <> 0
+    WHERE r.blocking_session_id > 0
+      AND EXISTS (SELECT 1 FROM sys.dm_exec_sessions h WHERE h.session_id = r.blocking_session_id)
       AND NOT EXISTS (
           SELECT 1
           FROM sys.dm_exec_requests r2
@@ -149,26 +149,30 @@ OPTION (MAXDOP 1, USE HINT ('FORCE_DEFAULT_CARDINALITY_ESTIMATION','QUERY_OPTIMI
     UNION ALL
     SELECT
         r.session_id,
+        r.request_id,
         r.blocking_session_id,
         bc.chain_level + 1,
         CAST(bc.blocking_chain + ' -> ' + CAST(r.session_id AS VARCHAR(10)) AS VARCHAR(4000))
     FROM sys.dm_exec_requests r
     INNER JOIN BlockingChain bc ON r.blocking_session_id = bc.session_id
-    WHERE r.blocking_session_id <> 0
+    WHERE CHARINDEX(' -> ' + CAST(r.session_id AS VARCHAR(10)) + ' -> ',
+                    ' -> ' + bc.blocking_chain + ' -> ') = 0
 )
 SELECT TOP (50)
     bc.blocking_chain AS [Blocking Chain],
     bc.chain_level AS [Chain Depth],
     bc.session_id AS [Blocked Session ID],
     bc.blocking_session_id AS [Blocked By],
+    s.host_name AS [Host Name],
     s.program_name AS [Application Name],
     r.command AS [Command],
     r.wait_type AS [Wait Type],
     r.wait_time AS [Wait Time (ms)],
-    r.wait_resource AS [Wait Resource],    r.query_hash AS [Query Hash]
+    r.wait_resource AS [Wait Resource],
+    r.query_hash AS [Query Hash]
 FROM BlockingChain bc
 INNER JOIN sys.dm_exec_sessions s ON bc.session_id = s.session_id
-INNER JOIN sys.dm_exec_requests r ON bc.session_id = r.session_id
+INNER JOIN sys.dm_exec_requests r ON bc.session_id = r.session_id AND bc.request_id = r.request_id
 ORDER BY bc.blocking_chain, bc.chain_level
 OPTION (MAXDOP 1, USE HINT ('FORCE_DEFAULT_CARDINALITY_ESTIMATION','QUERY_OPTIMIZER_COMPATIBILITY_LEVEL_160','ENABLE_QUERY_OPTIMIZER_HOTFIXES'))
 ```
@@ -289,7 +293,7 @@ Date: {{current date in YYYY-MM-DD format}}
 
 ### Overview
 {{If no blocking was detected (Query 1 returns no rows):}}
-  "No blocking detected at the time of this report."
+  "No blocked requests were visible to this login at the time of this report."
   {{Skip the remaining sections.}}
 
 {{If blocking was detected:}}
@@ -312,27 +316,23 @@ Date: {{current date in YYYY-MM-DD format}}
 | Open Transactions | {{open transaction count}} |
 | Connect Time | {{connect time}} |
 | Last Request Start | {{last request start time}} |
-| Sessions Being Blocked | {{blocked session count}} |
-
-**SQL Text:**
-```sql
-{{query_hash of the head blocker}}
-```
+| Sessions Directly Blocked | {{distinct blocked session count}} |
+| Current Query Hash | {{Query 2 value, or unavailable when there is no current request}} |
 
 ---
 
 ### Blocking Chains
 {{Display the blocking chain hierarchy from Query 3 using arrow notation:}}
 {{For each distinct chain:}}
-Head Blocker ({{session_id}}) → Blocked ({{session_id}}) → Blocked ({{session_id}})
+Head Blocker ({{session_id}}, {{host}}) → Blocked ({{session_id}}, {{host}}) → Blocked ({{session_id}}, {{host}})
 
 ---
 
 ### Blocked Sessions Detail
 
-| Session ID | Blocked By | Application | Command | Wait Type | Wait Time (ms) | Wait Resource | Locked Object (Index) | Lock Mode | Query Hash |
-|------------|------------|-------------|---------|-----------|----------------|---------------|-----------------------|-----------|---------------------|
-{{one row per blocked session from Query 1, show query_hash; fill Locked Object as database.schema.object (index) and Lock Mode from Queries 4–5, or "unresolved" with the raw IDs}}
+| Session ID | Blocked By | Host | Application | Command | Wait Type | Wait Time (ms) | Wait Resource | Locked Object (Index) | Lock Mode | Query Hash |
+|------------|------------|------|-------------|---------|-----------|----------------|---------------|-----------------------|-----------|------------|
+{{Show each waiting request from Query 1 with its host, application and session ID. Fill Locked Object as database.schema.object (index) and Lock Mode from Queries 4–5, or "unresolved" with the raw IDs.}}
 
 ---
 
@@ -374,7 +374,7 @@ Head Blocker ({{session_id}}) → Blocked ({{session_id}}) → Blocked ({{sessio
 ## No Blocking Detected
 
 If Query 1 returns no rows, provide a concise report:
-- State that no active blocking was found
+- State which requests and databases the login could see. Report the time of the snapshot.
 - If the user was directed here from the `wait-category-analysis` skill (Lock waits were detected), explain:
-  "Lock waits were detected in Query Store over the lookback period, but no blocking is active right now. The blocking is intermittent."
+  "Query Store recorded lock waits during the lookback period. This snapshot shows no blocked requests visible to this login."
 - Recommend: "To capture the blocker's identity next time it occurs, use the `create-xe-session` skill with a text pattern matching the affected query."

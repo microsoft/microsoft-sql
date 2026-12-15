@@ -131,6 +131,8 @@ reference or hash. A self-declared Advisor evidence flag remains a claim until t
 
 ## 4. Top-level request
 
+An existing client may send `schemaVersion` with the value `"1.0"`. Omitting it selects the same contract. In either Advisor handoff shape, accept the optional `knowledgeBaseVersion` and `decisionRulesVersion` strings and echo each supplied value verbatim into `metadata.sourceAdvisor`. Omit provenance the sender did not provide.
+
 ```json
 {
   "mode": "advisor_handoff",

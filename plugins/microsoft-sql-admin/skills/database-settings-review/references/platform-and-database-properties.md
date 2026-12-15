@@ -64,6 +64,21 @@ Record these as facts. Recovery model, delayed durability, RCSI, snapshot isolat
 and forced parameterization require workload and recovery-objective context; they are not defects
 by themselves.
 
+If `AUTO_CLOSE` is on and the database is closed, some `sys.databases` values can be `NULL`.
+Read metadata in the requested database and retry its properties before treating those values as
+unavailable. Do not change `AUTO_CLOSE`, substitute defaults, or interpret `NULL` as disabled.
+On SQL Server/Managed Instance, a static catalog query can open the target through
+`FROM [RequestedDatabase].sys.databases AS d` with `WHERE d.database_id = DB_ID(N'RequestedDatabase')`;
+replace both placeholders with the same verified name, escaping identifiers and string literals.
+This keeps the property projection above without switching session state or executing dynamic SQL.
+See [sys.databases](https://learn.microsoft.com/sql/relational-databases/system-catalog-views/sys-databases-transact-sql).
+
+For `delayed_durability_desc = FORCED`, explicitly report that successful commits can precede log
+flush and be lost after a failure. Review that tradeoff against the workload's recovery objectives;
+unknown RPO requires clarification in the report, not an automatic change. `ALLOWED` permits
+transactions to request delayed durability; it does not prove that they use it.
+See [transaction durability](https://learn.microsoft.com/sql/relational-databases/logs/control-transaction-durability).
+
 ## Step 3: Collect ADR state
 
 Guard the versioned column:

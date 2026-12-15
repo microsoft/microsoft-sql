@@ -1,6 +1,6 @@
 ---
 name: query-rewrite
-description: "Use when the user explicitly asks to rewrite or restructure a SQL query or predicate, e.g. make a WHERE clause SARGable, keeping results and NULL semantics. For 'make this faster', use `improve-query-performance`."
+description: "Use when the user explicitly asks to rewrite or restructure a SQL query or predicate (e.g. make a WHERE clause SARGable), or to check that a rewritten query or view still returns the same rows as its original, NULLs and duplicates included. For 'make this faster', use `improve-query-performance`."
 argument-hint: "[QueryText]"
 ---
 
@@ -102,25 +102,29 @@ ORDER BY ForeignKeyName, ColumnOrdinal;
 
 SELECT
     QUOTENAME(SCHEMA_NAME(t.schema_id)) + N'.' + QUOTENAME(t.name) AS TableName,
-    kc.name AS KeyName,
-    kc.type_desc AS KeyType,           -- PRIMARY_KEY_CONSTRAINT or UNIQUE_CONSTRAINT
+    i.name AS KeyName,
+    ISNULL(kc.type_desc, N'UNIQUE_INDEX') AS KeyType,   -- PRIMARY_KEY_CONSTRAINT, UNIQUE_CONSTRAINT or UNIQUE_INDEX
     c.name AS ColumnName,
-    ic.key_ordinal
-FROM sys.key_constraints AS kc
-JOIN sys.tables AS t ON t.object_id = kc.parent_object_id
-JOIN sys.index_columns AS ic ON ic.object_id = kc.parent_object_id AND ic.index_id = kc.unique_index_id
+    ic.key_ordinal,
+    i.is_disabled,
+    i.filter_definition                                -- NULL unless the index is filtered
+FROM sys.indexes AS i
+JOIN sys.tables AS t ON t.object_id = i.object_id
+LEFT JOIN sys.key_constraints AS kc ON kc.parent_object_id = i.object_id AND kc.unique_index_id = i.index_id
+JOIN sys.index_columns AS ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal > 0
 JOIN sys.columns AS c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
-WHERE kc.parent_object_id IN (SELECT OBJECT_ID(name) FROM @tables)
+WHERE i.is_unique = 1
+  AND i.object_id IN (SELECT OBJECT_ID(name) FROM @tables)
 ORDER BY TableName, KeyName, ic.key_ordinal;
 ```
 
-Only foreign keys that are enabled and trusted (`is_disabled = 0` and `is_not_trusted = 0`) guarantee referential integrity. If a referencing column is nullable, rows with NULL in it have no match, so an inner join that is eliminated must be replaced by an `IS NOT NULL` filter on that column.
+Only foreign keys that are enabled and trusted (`is_disabled = 0` and `is_not_trusted = 0`) guarantee referential integrity. If a referencing column is nullable, rows with NULL in it have no match, so an inner join that is eliminated must be replaced by an `IS NOT NULL` filter on that column. A primary key, a unique constraint or an enabled unique index whose key columns are all joined with equality proves the referenced side unique; a filtered unique index (`filter_definition` not NULL) proves it only among the rows its filter selects.
 
 ### Check Rewrite Equivalence (read-only, no execution)
 
 Decide the equivalence status yourself from the two queries and their estimated plans:
 1. Compare the output columns: the `OutputList` of the root `RelOp` in each plan must have the same number of columns with compatible types, in the same order. If not → `NotEquivalent`.
-2. Check each transformation for known semantic traps: NULL handling (`NOT IN` vs `NOT EXISTS`, `ISNULL`/`COALESCE`, outer vs inner joins), duplicate rows (`IN`/`EXISTS` vs `JOIN`, `DISTINCT`, `UNION` vs `UNION ALL`), aggregates over empty input (`COUNT` returns 0, `SUM`/`MIN`/`MAX` return NULL), `TOP` without a deterministic `ORDER BY`, and non-deterministic functions.
+2. Check each transformation for known semantic traps: NULL handling (`NOT IN` vs `NOT EXISTS`, `ISNULL`/`COALESCE`, outer vs inner joins), duplicate rows (`IN`/`EXISTS` vs `JOIN`, `DISTINCT`, `UNION` vs `UNION ALL`), aggregates over empty input (`COUNT` returns 0, `SUM`/`MIN`/`MAX` return NULL), `TOP` without a deterministic `ORDER BY`, non-deterministic functions, and an output column replaced by a character column that only compares equal to it (collation, trailing spaces).
 3. Classify:
    - `NotEquivalent` — output columns differ, or you can construct a concrete input where the results differ.
    - `Equivalent` — every transformation is a known equivalence and all its preconditions are verified (for example, a trusted foreign key and a NOT NULL column for join elimination).
@@ -243,6 +247,10 @@ The first subquery is redundant because the second subquery is a more specific c
 uniqueness and an enabled/trusted FK. Account for every nullable referencing
 column: removing this inner join must still reject rows with NULL in any joined
 key column. Preserve additional parent-side predicates and projected values.
+Output the child's key in place of the parent's only when equal keys are
+identical values: character keys match under the column's collation and ignore
+trailing spaces, so the child's value can differ from the parent's in case,
+accents or trailing spaces.
 An untrusted or missing FK does not establish the required inclusion proof.
 
 **Example:**
@@ -250,7 +258,7 @@ An untrusted or missing FK does not establish the required inclusion proof.
 PK-FK Relations:
 ```
 -- Assume enabled, trusted FK; products.p_product_id is unique.
--- fact_sales.f_product_id is NOT NULL; no extra parent-side filters.
+-- fact_sales.f_product_id is NOT NULL and an integer; no extra parent-side filters.
 foreign key fact_sales (f_product_id) references products (p_product_id)
 ```
 
@@ -264,8 +272,8 @@ Rewritten:
 SELECT f_product_id, f_units_sold FROM fact_sales;
 ```
 
-Under the stated non-null, trusted-key assumptions, substitution preserves the
-inner join's rows and multiplicity. If `f_product_id` is nullable, this example
+Under the stated non-null, trusted, integer-key assumptions, substitution preserves
+the inner join's rows and multiplicity. If `f_product_id` is nullable, this example
 instead needs `WHERE f_product_id IS NOT NULL`; the FK alone does not remove
 that requirement. This is a logical rewrite, not a measured performance gain.
 
@@ -434,7 +442,7 @@ When the user explicitly accepts (e.g., "Yes", "verify", "compare results"):
    DROP TABLE #orig, #rewrite;
    ```
 
-   Caveats: row order is ignored (if the query's `ORDER BY` matters, for example with `TOP`, compare the order separately); both result sets are stored with the original query's column types; character columns use the tempdb default collation, which may hide case-only differences; columns of type `xml`, `text`, `ntext`, `image`, `geography`, or `geometry` cannot be compared — cast them to `nvarchar(max)`/`varbinary(max)` in both queries first; queries that `sys.dm_exec_describe_first_result_set` cannot describe (for example, ones using temp tables) need their column list written by hand.
+   Caveats: row order is ignored (if the query's `ORDER BY` matters, for example with `TOP`, compare the order separately); both result sets are stored with the original query's column types; character columns compare as `=` does, under the tempdb default collation: trailing spaces are always ignored, and so are case or accent differences under an insensitive collation, so cast character columns to `varbinary(max)` in both queries first when the rewrite can change their values (for example, a join elimination that outputs the child's key in place of the parent's); columns of type `xml`, `text`, `ntext`, `image`, `geography`, or `geometry` cannot be compared — cast them to `nvarchar(max)`/`varbinary(max)` in both queries first; queries that `sys.dm_exec_describe_first_result_set` cannot describe (for example, ones using temp tables) need their column list written by hand.
 2. Handle the response:
    - **Equivalent** (equal row counts, both `EXCEPT` counts 0, and 0 rows with different duplicate counts): Report "✅ Result sets are equivalent. Both queries returned {rowCount} matching rows."
    - **NotEquivalent** (any other outcome, including the column-count error): Report "⚠️ Result sets differ: {details}. Please review the rewritten query."

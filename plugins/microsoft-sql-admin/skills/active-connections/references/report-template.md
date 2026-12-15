@@ -34,7 +34,7 @@ Parameters: TopN={{TopN}}, IdleThreshold={{IdleThresholdMinutes}}m,
 
 | Session | Login | Host | Program | Database | Idle (min) | Open Txns | Assessment |
 |---------|-------|------|---------|----------|------------|-----------|------------|
-{{Flag open_transaction_count > 0 as critical.}}
+{{Investigate open_transaction_count > 0; assign severity from observed blocking, locks and log impact, not the count alone.}}
 
 ---
 
@@ -58,7 +58,7 @@ Parameters: TopN={{TopN}}, IdleThreshold={{IdleThresholdMinutes}}m,
 
 | Session | Login | Host | Program | Status | Txn Duration (sec) | Log MB Used | State | Assessment |
 |---------|-------|------|---------|--------|---------------------|-------------|-------|------------|
-{{Flag sleeping + open txn as critical. Flag txn > 5 min as warning.}}
+{{Separate observed blockers/log retention from idle transactions with no current impact. Age > 5 min warrants investigation, not automatic critical severity.}}
 
 ---
 
@@ -115,13 +115,13 @@ Next steps:
 
 ### Idle sessions with open transactions (Step 3/6)
 
-**Root cause: Application not committing or rolling back transactions.**
+**Possible cause: Application left a transaction open; confirm its purpose and current impact.**
 
 Next steps:
-1. **Immediate:** If safe, kill the idle session: `KILL <session_id>`
-2. **Fix:** Review application code for missing COMMIT/ROLLBACK in error paths
-3. **Prevent:** Set `SET XACT_ABORT ON` in stored procedures to auto-rollback on error
-4. **Monitor:** Alert on `open_transaction_count > 0` for sleeping sessions
+1. **Verify:** Correlate blocked requests, incompatible locks, exact log bytes and log reuse. An idle read-only transaction may have no current blocking or log impact; state that explicitly when observed.
+2. **Coordinate:** For an impactful transaction, recheck session identity and ask its owner to commit or roll back. `KILL <session_id>` is a last-resort recommendation requiring the skill's explicit confirmation and rollback-impact explanation. Recheck the blocking chain afterward.
+3. **Fix:** If missing commit/rollback is confirmed, review error paths and consider `SET XACT_ABORT ON` where appropriate; it does not automatically close an idle transaction without an error.
+4. **Monitor:** Investigate long-lived open transactions and alert according to observed workload impact, not sleeping status alone.
 
 ### High connection count but low activity (Steps 2–4)
 

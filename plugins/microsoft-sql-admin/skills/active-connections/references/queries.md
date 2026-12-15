@@ -100,7 +100,7 @@ SELECT TOP ({{TopN}})
     , s.open_transaction_count
     , CASE
         WHEN s.open_transaction_count > 0
-            THEN 'CRITICAL — idle with open transaction (blocks log truncation)'
+            THEN 'Investigate — idle with open transaction; verify blocking and log impact'
         WHEN DATEDIFF(MINUTE, COALESCE(s.last_request_end_time, s.last_request_start_time), GETDATE()) > {{IdleThresholdMinutes}} * 4
             THEN 'Warning — very long idle session'
         ELSE 'Idle beyond threshold'
@@ -118,13 +118,13 @@ ORDER BY
 
 **Interpreting results:**
 - `idle_minutes` → how long since the session's last request completed. Sessions idle for hours may be leaked connections.
-- `open_transaction_count > 0` → **critical** — an idle session holding an open transaction prevents log truncation and may hold locks.
+- `open_transaction_count > 0` → investigate the transaction's current impact in Step 6. This count alone does not prove that the session blocks anyone or retains the log.
 - `memory_usage_kb` → memory consumed by the idle session. Usually minimal, but some frameworks cache data.
 
 **What to do:**
 | Finding | Recommendation |
 |---------|----------------|
-| Idle session with `open_transaction_count > 0` | **Urgent** — application left a transaction uncommitted. Identify the app, fix the code, and consider killing the session if safe |
+| Idle session with `open_transaction_count > 0` | Identify the app and correlate blocked requests, locks and log usage before assigning urgency. Ask the owner to confirm whether the transaction is intentional |
 | Sessions idle > 4 hours | Likely leaked connections — review application dispose/close patterns; enable connection lifetime in the pool |
 | Many idle sessions from same `program_name` | Connection pool not reclaiming connections — check pool settings (min/max size, connection lifetime) |
 | High `memory_usage_kb` on idle session | Session caching data — investigate the application framework |
@@ -265,7 +265,7 @@ SELECT TOP ({{TopN}})
     , r.query_hash
     , CASE
         WHEN s.status = 'sleeping' AND DATEDIFF(SECOND, at.transaction_begin_time, GETDATE()) > {{OpenTxnThresholdSeconds}}
-            THEN 'CRITICAL — idle session with long-running open transaction'
+            THEN 'Investigate — long-running idle transaction; verify current impact'
         WHEN DATEDIFF(SECOND, at.transaction_begin_time, GETDATE()) > {{OpenTxnThresholdSeconds}}
             THEN 'Warning — long-running transaction'
         ELSE 'Active transaction within threshold'
@@ -289,15 +289,23 @@ ORDER BY
 ```
 
 **Interpreting results:**
-- `session_status = 'sleeping'` + open transaction → **most dangerous** — idle session holding transaction, likely a forgotten commit.
+- `session_status = 'sleeping'` + open transaction → investigate a possible missing commit or rollback; confirm with the application owner rather than treating the cause as proven.
 - `txn_duration_sec` → how long the transaction has been open. Transactions held for minutes in OLTP are suspicious.
 - `log_mb_used` → log space consumed by this transaction. High values with long duration = log file growth risk.
 - `transaction_state = 'Active'` for a long time → the application started a transaction but hasn't committed or rolled back.
 
+**Verify impact before assigning severity:**
+- Correlate `session_id` with other requests' `blocking_session_id` and inspect `sys.dm_tran_locks`. Distinguish root blockers, intermediate blockers and sessions that are only waiting.
+- Use the integer `log_bytes_used`, not rounded `log_mb_used`, and inspect all database transaction rows for the session if it spans databases. A missing DMV row or NULL is unknown, not zero. Check `sys.databases.log_reuse_wait_desc` and the oldest logged transaction before attributing log retention to a particular session.
+- A read-only transaction can remain open after a READ COMMITTED query has released its data locks. If there are no blocked requests or incompatible locks and no logged work, report no current blocking/log impact observed; do not infer log retention from age or open-transaction count alone. Higher isolation levels, locking hints or snapshot version retention need separate investigation.
+
+References: [transaction log fields](https://learn.microsoft.com/sql/relational-databases/system-dynamic-management-objects/sys-dm-tran-database-transactions-transact-sql), [BEGIN TRANSACTION logging](https://learn.microsoft.com/sql/t-sql/language-elements/begin-transaction-transact-sql), and [READ COMMITTED lock behavior](https://learn.microsoft.com/sql/t-sql/statements/set-transaction-isolation-level-transact-sql).
+
 **What to do:**
 | Finding | Recommendation |
 |---------|----------------|
-| Sleeping session with open transaction > 5 min | **Urgent** — likely orphaned transaction. Identify the application, fix the commit/rollback logic. Kill session if safe: `KILL <session_id>` |
+| Sleeping transaction with observed blocking or log retention | Prioritize the affected workload; confirm session identity and coordinate commit/rollback with the owner. Any `KILL <session_id>` remains subject to the skill's explicit confirmation rule |
+| Sleeping transaction with no current blocking, incompatible locks or logged work | Report the observed lack of impact and ask the owner to close the transaction normally; do not label it critical or terminate it solely because of age |
 | Active transaction with high `log_mb_used` | Large uncommitted change — check if the operation should be batched into smaller transactions |
 | Many sessions with open transactions | Systemic issue — review application transaction management (missing `using` blocks, explicit commit/rollback patterns) |
 | Transaction in state 7 (Rolling back) for a long time | Rollback in progress — let it complete. Estimate remaining time from progress |

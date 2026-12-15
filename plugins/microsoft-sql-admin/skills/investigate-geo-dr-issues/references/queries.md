@@ -266,6 +266,7 @@ BEGIN
    AND ml.LogDate >= DATEADD(HOUR,-@LB,SYSDATETIME())
    AND ml.[Text] NOT LIKE '%show advanced options%'
    AND ml.[Text] NOT LIKE '%Agent XPs%'
+   AND ml.[Text] NOT LIKE '%DebugTraceVarArgs%'
  ORDER BY ml.LogDate DESC;
  DROP TABLE #ML;
  RETURN;
@@ -384,13 +385,15 @@ BEGIN
   INSERT INTO #EL EXEC @rdproc 0,1,N'data movement',NULL;
  END TRY BEGIN CATCH INSERT INTO #EL VALUES(@N,'ERR',ERROR_MESSAGE()); END CATCH;
  SELECT DISTINCT TOP({{TopN}}) LogDate,[Text],
-  CASE WHEN [Text] LIKE '%PRIMARY%to%SECONDARY%' THEN 'LOST_PRIMARY'
-   WHEN [Text] LIKE '%SECONDARY%to%PRIMARY%' THEN 'BECAME_PRIMARY'
-   WHEN [Text] LIKE '%RESOLVING%to%PRIMARY%' THEN 'FORCED_FAILOVER'
-   WHEN [Text] LIKE '%data movement%started%' THEN 'REPL_RESUMED'
+  CASE WHEN ProcessInfo='ERR' THEN 'READ_ERROR'
+   WHEN [Text] LIKE '%PRIMARY%to%SECONDARY%' OR [Text] LIKE '%PRIMARY%to%RESOLVING%' THEN 'LOST_PRIMARY'
+   WHEN [Text] LIKE '%SECONDARY%to%PRIMARY%' OR [Text] LIKE '%RESOLVING%to%PRIMARY%' THEN 'BECAME_PRIMARY'
+   WHEN [Text] LIKE '%data movement%started%' OR [Text] LIKE '%data movement%resumed%' THEN 'REPL_RESUMED'
    WHEN [Text] LIKE '%data movement%suspended%' THEN 'REPL_SUSPENDED'
    WHEN [Text] LIKE '%failover%' THEN 'FAILOVER_EVENT' ELSE 'STATE_CHANGE' END AS [EventType]
- FROM #EL WHERE [Text] IS NOT NULL AND LEN([Text])>0 ORDER BY LogDate DESC;
+ FROM #EL WHERE [Text] IS NOT NULL AND LEN([Text])>0
+  AND [Text] NOT LIKE '%DebugTraceVarArgs%' /* Always On debug traces match 'HADR'; not events */
+ ORDER BY LogDate DESC;
  DROP TABLE #EL;
  RETURN;
 END;

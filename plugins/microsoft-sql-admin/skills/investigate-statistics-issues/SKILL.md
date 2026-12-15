@@ -1,6 +1,6 @@
 ---
 name: investigate-statistics-issues
-description: "Use when row estimates are far from actual rows, statistics may be stale, or the user asks which to update or if auto-update keeps up. Has tested queries and rules common answers miss, e.g. the sqrt threshold needs compat level 130+. For missing indexes, use `missing-index-analysis`."
+description: "Use when row estimates are far from actual rows, a query is fast for older data but slow for the newest rows, statistics may be stale, or the user asks which to update or if auto-update keeps up. Has tested queries and rules common answers miss. For missing indexes, use `missing-index-analysis`."
 argument-hint: "[TopN] [ModificationThresholdPct] [StaleDaysThreshold] [MinRowsInTable] [MinExecutionCount] [IncludeViews] [DatabaseFilter]"
 ---
 
@@ -27,13 +27,54 @@ argument-hint: "[TopN] [ModificationThresholdPct] [StaleDaysThreshold] [MinRowsI
 - Must be connected to the target database.
 - Confirm which server and database you are connected to (e.g. `SELECT @@SERVERNAME, DB_NAME(), SUSER_SNAME(), SERVERPROPERTY('EngineEdition')`).
 
-## Clarification Required
+## Establish the investigation scope
 
-Before starting, establish with the user:
+Use the trigger, table names, database, and operational impact already stated in the
+request and connection context. Do not ask the user to repeat them.
 
-1. **Trigger**: What prompted the investigation? Maps to starting step priority.
-2. **Urgency**: Active production issue vs. proactive health check? Determines whether to run all 20 steps or focus on high-impact ones (Steps 2, 4, 6, 11).
-3. **Scope**: Investigating a specific table, a set of tables, or the entire database? Maps to `MinRowsInTable` and `DatabaseFilter`.
+- For a reported problem or a specific table, start with a focused read-only
+  investigation: detect the platform, then prioritize Steps 2, 4, 6, and 11 as
+  relevant to the symptom. Expand when the evidence calls for it.
+- When a query is fast for older values and slow for the newest ones, also run
+  Steps 7 and 12 and follow "Newest rows past the histogram" below.
+- If urgency is unspecified, use that same focused approach and state the
+  assumption in the report. Missing urgency alone is not a reason to stop or open
+  a clarification form before running diagnostics.
+- For an explicitly requested comprehensive or proactive audit, cover all 20
+  steps that apply to the platform and scope.
+- Ask a focused question only when the target cannot be established or conflicting
+  instructions prevent a useful diagnostic. Otherwise use the supplied scope;
+  a database-wide request starts with the parameter defaults below.
+
+This authorizes read-only investigation only. Keep remediation recommendations
+separate and obtain the user's authorization before applying changes.
+
+## Newest rows past the histogram
+
+A query that is fast for older values and slow for the newest ones usually filters on an
+ever-increasing column (a date, an identity) whose newest rows were added after the
+statistic was last updated. Check three things and report each one:
+
+1. **The gap.** Compare the statistic's last histogram step with the newest value in the
+   column, and read its `modification_counter` (the query at the end of Step 7).
+2. **Why auto-update has not run.** Compare `modification_counter` with the auto-update
+   threshold (Step 6, run for the table as its note says: as written it lists only
+   statistics at least half way to their threshold). Below the threshold the statistic
+   stays as it is, however often the query runs.
+3. **Which cardinality estimator the database uses** (Step 12). The legacy estimator is
+   in use when `LEGACY_CARDINALITY_ESTIMATION` is 1 in `sys.database_scoped_configurations`
+   or `compatibility_level` is below 120. For a range past the last histogram step it
+   estimates 1 row. The default estimator assumes rows have arrived since the update and
+   estimates more than 1; that is still a guess, not the real count.
+
+A 1-row estimate is what makes the optimizer pick a plan that is cheap for one row and
+slow for thousands, such as nested loops that read another table once per row. Compare
+the plans of a fast run and a slow run before naming the plan change (Step 4, or Query
+Store).
+
+The fix is to update the statistic after each load, on a schedule that matches the loads.
+The estimator setting changes estimates for every query in the database: report it as a
+finding and as a change to test, not as the first fix.
 
 ## Parameters
 
@@ -57,9 +98,14 @@ Before starting, establish with the user:
 | 6, 11 | SQL Data Warehouse / Synapse | Not supported — statistics behavior differs significantly in DW |
 | other | SQL Server on-prem / IaaS | Full DMV access including DBCC commands |
 
+**Azure SQL Database: one database per connection.** A connection is to one database. From a user database, `sys.databases` lists only that database and `master`, `DB_ID('<other database>')` is `NULL`, and `USE` and three-part names are refused (errors 40508 and 40515). Statistics, Query Store and the catalog views used here describe the database you are connected to. When the user names another database, open a connection to it by name (the SQL tool's connect call, or `sqlcmd -d <database>`) and investigate there. Never report that a database does not exist because the current one does not list it; `sys.databases` in `master` lists them all.
+
 ## Investigation Workflow
 
-Execute all steps in order. Load and execute queries from [references/queries.md](references/queries.md) — run the SQL exactly as written.
+Select the steps using the scope guidance above, and run applicable selected steps
+in order. Load their queries from [references/queries.md](references/queries.md),
+using the documented parameters. A focused investigation need not execute the
+entire audit before reporting the cause and next actions.
 
 The workflow covers:
 1. Detecting platform and capabilities
@@ -106,7 +152,7 @@ Load and execute queries from [references/queries.md](references/queries.md) for
 | 4 | Statistics usage in plan cache | Staleness since compile, execution count impact |
 | 5 | Index usage correlation | High-use indexes with stale stats, unused indexes |
 | 6 | Auto-update threshold issues | Tables near or exceeding threshold |
-| 7 | Column details and multi-column analysis | Leading column type, ascending key detection |
+| 7 | Column details and multi-column analysis | Leading column type, ascending key detection, last histogram step |
 | 8 | Modification counter inventory | Version-compatible modification tracking |
 
 ---
@@ -120,7 +166,7 @@ Load and execute queries from [references/queries.md](references/queries.md) for
 | 9 | Incremental statistics detection | Partitioned tables without incremental stats |
 | 10 | Statistics on computed columns | Computed column stats needing updates |
 | 11 | Missing index correlation | Tables with stale stats AND missing indexes — high impact |
-| 12 | Database-level settings audit | AUTO_CREATE/AUTO_UPDATE/ASYNC settings |
+| 12 | Database-level settings audit | AUTO_CREATE/AUTO_UPDATE/ASYNC settings, cardinality estimator in use |
 
 ---
 
@@ -160,8 +206,9 @@ Read [references/report-template.md](references/report-template.md) before prese
 
 - Steps 2–20 each gate on `EngineEdition NOT IN (6, 11)` — they will return an unsupported message on SQL DW / Synapse.
 - `sys.dm_db_stats_properties` requires SQL 2008 R2 SP2+. On older versions, fall back to `STATS_DATE()`.
-- `DBCC SHOW_STATISTICS` is not available on Azure SQL DB (5), MI (8), or Fabric (12).
+- `DBCC SHOW_STATISTICS` works on Azure SQL Database (5) for a login with SELECT on the statistic's columns; `sys.dm_db_stats_histogram` returns the same histogram as rows that a query can join and filter.
 - `STRING_AGG` requires SQL 2017+. All queries use the `STUFF/FOR XML PATH` pattern for compatibility.
 - `sys.dm_exec_query_plan_stats` requires SQL 2019+ with lightweight query profiling enabled.
-- Statistics auto-update uses the sqrt formula (dynamic threshold) only when `compatibility_level >= 130`.
+- Statistics auto-update uses the sqrt formula (dynamic threshold) only when `compatibility_level >= 130`. The threshold is then the smaller of 500 + 20% of the rows and SQRT(1000 * rows): the square root from about 19,700 rows up, 500 + 20% below that.
+- Trace flags 2389 and 2390 change the estimate for a range past the histogram only under the legacy cardinality estimator. Under the default estimator they have no effect.
 - `PERSIST_SAMPLE_PERCENT` requires SQL 2016 SP1+ (major version 13).

@@ -5,11 +5,11 @@
     {
       "role": "sql-tools",
       "serverId": "sql-tools-mcp",
-      "definitionSha256": "ca0e4fa564d4d536354205144a623dd26472b3e1efc27ed48edf4bc6f1689f57",
+      "definitionSha256": "0db2ad851315ab235e524e2fef15a10d8a59b5e21f4e66d002dbe0d4142fa5db",
       "kind": "nuget",
       "package": {
         "id": "Microsoft.SqlServer.SQLtools.MCPserver",
-        "version": "1.0.0",
+        "version": "4.0.0",
         "source": "the client host's NuGet sources",
         "development": false
       },

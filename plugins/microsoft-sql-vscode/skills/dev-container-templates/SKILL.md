@@ -209,9 +209,11 @@ The script waits for a login, builds `database/Library`, then publishes
 3. **The build is the compatibility check, so read a build failure as a finding.** An error
    such as `SQL70015` is the target platform refusing a construct Azure SQL Database does not
    have, not a broken toolchain.
-4. **The database name comes from the dacpac file name.** `Library.dacpac` gives a database named
-   `Library`, so renaming the `.sqlproj` renames the database and `devcontainer.json` never says
-   so.
+4. **The script names the database and the dacpac path itself.** It publishes
+   `database/Library/bin/Debug/Library.dacpac` with `/TargetDatabaseName:Library`, so renaming the
+   `.sqlproj` breaks the publish step (the dacpac is no longer at that path) instead of renaming the
+   database. Rename the project, the path and the database name in the script together;
+   `devcontainer.json` never says so.
 5. **It runs at create, not at every start.** `postStartCommand` is the every-start hook. After a
    schema change, republish rather than restarting and expecting a redeploy:
 
@@ -277,7 +279,7 @@ sqlcmd -S localhost,1433 -U sa -P "$MSSQL_SA_PASSWORD" -C -I -b \
 # 2. the build produced exactly one dacpac for the publish step to use
 find database/Library/bin/Debug -maxdepth 1 -name '*.dacpac' | wc -l
 
-# 3. a database named after that dacpac exists
+# 3. the database the script names (/TargetDatabaseName) exists
 sqlcmd -S localhost,1433 -U sa -P "$MSSQL_SA_PASSWORD" -C -I -b \
   -Q "SELECT name FROM sys.databases WHERE database_id > 4"
 

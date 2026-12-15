@@ -2,7 +2,7 @@
 
 ## Root Cause Decision Tree
 
-This is the prescriptive decision tree for determining the primary root cause. Use the **dominant wait category** (the one with the highest total wait time across all affected queries):
+Apply the categories below to the affected workload. During a live incident, match the target database and client to a current request, including suspended requests. An instance-wide sample can be dominated by an unrelated client. A positive blocking session ID lets you follow the affected request to its blocker.
 
 ### If Lock is dominant:
 > **Blocking** is the primary cause of intermittent slowness. Queries are waiting to acquire locks held by other sessions. This typically happens when one session holds a transaction open while other sessions try to access the same data, or when there are long-running transactions that cause locks to be held for extended periods.

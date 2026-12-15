@@ -15,6 +15,8 @@ argument-hint: "[LookbackMinutes] [TopN]"
 
 For Azure SQL Database (EngineEdition 5), read [Azure-specific guidance](references/azure-sql/guidance.md) before choosing diagnostic queries. It preserves the service-specific permissions, capture limitations and error interpretation. Keep this skill's scope and authorization rules; the reference is not a second workflow to run unconditionally.
 
+**Azure SQL Database: one database per connection.** A connection is to one database. From a user database, `sys.databases` lists only that database and `master`, `DB_ID('<other database>')` is `NULL`, and `USE` and three-part names are refused (errors 40508 and 40515). Query Store and the catalog views used here describe the database you are connected to. When the user names another database, open a connection to it by name (the SQL tool's connect call, or `sqlcmd -d <database>`) and investigate there. Never report that a database does not exist because the current one does not list it; `sys.databases` in `master` lists them all.
+
 ### Evidence limits and incident arithmetic
 
 Check Query Store's actual state and capture mode. AUTO capture is not a complete execution log: an infrequent statement may be absent, and flushing cannot recover a statement never captured. A cached compiled plan with nonzero use count does not guarantee a matching execution-statistics row. Read the fallback's limitations before declaring the query absent.
@@ -29,7 +31,7 @@ Use it to:
 1. Identify volatile queries
 2. Determine likely root cause via waits
 3. Detect plan regressions
-4. Identify parameter sniffing
+4. Screen for parameter sensitivity
 5. Correlate slowness with time-of-day patterns
 6. Check for stale statistics
 7. Produce a unified report with next steps
@@ -81,7 +83,7 @@ Load and execute the Step 0 query from `references/queries.md`. This identifies 
 
 ### Step 1: Find Volatile Queries
 
-Run the Step 1 query from `references/queries.md` to rank queries by coefficient of variation, plan count, duration spread, reads, and CPU. High CV% plus multiple plans points toward plan instability or parameter sniffing; high CV% with a single plan points toward blocking or resource contention.
+Run the Step 1 query from `references/queries.md` to rank queries by coefficient of variation, plan count, duration spread, reads, and CPU. For high variability, compare input volumes and waits. If the query used multiple plans, also check when each plan ran.
 
 ### Step 2: Analyze Wait Categories
 
@@ -93,7 +95,7 @@ Run Step 3 from `references/queries.md` to compare recent performance against th
 
 ### Step 4: Identify Parameter Sniffing Candidates
 
-Run Step 4 from `references/queries.md` to compare per-plan duration, CPU, reads, executions, and rowcount for multi-plan queries. Fast-vs-slow plan gaps, forced-plan state, and rowcount skew are the key signals. The reference includes remediation SQL for plan forcing, Query Store hints, unforcing bad plans, and recompile guidance — present it as recommendations only (see Remediation Safety).
+Run Step 4 from `references/queries.md` to compare per-plan duration, CPU, reads, executions, and rowcount. Report the observed gap and sample sizes. Confirm parameter sensitivity only with evidence tying representative input values to execution behavior. Check the proposed plan across those inputs before recommending forcing (see Remediation Safety).
 
 ### Step 5: Time-of-Day Performance Correlation
 
@@ -101,7 +103,7 @@ Run Step 5 from `references/queries.md` using its built-in 24-hour lookback. Use
 
 ### Step 6: Statistics Staleness Check
 
-Run Step 6 from `references/queries.md` to find stale or weakly sampled statistics. Use modification percentage, age, and sample percentage to judge whether outdated cardinality estimates may be driving bad plans. Treat this as valid on both Query Store and DMV paths.
+Run Step 6 from `references/queries.md` to screen for statistics worth investigating. On either the Query Store or DMV path, check the predicate's own statistic when estimates differ sharply from observed rows or only newly inserted values are slow. Use `investigate-statistics-issues` to compare the histogram boundary, modification count and applicable auto-update threshold, even if the screen returned no rows.
 
 ### Step 7: DMV Fallback
 
@@ -126,7 +128,7 @@ If Query Store is unavailable, use the Step 7 material in `references/queries.md
 
 ## Report & Decision Tree
 
-Use `references/report-template.md` for the full report format, root-cause decision tree, and prescriptive next steps. Include environment details from Step 0, summarize only sections backed by evidence, and rank multiple root causes by impact.
+Use `references/report-template.md` for the full report format, root-cause decision tree, and prescriptive next steps. Include environment details from Step 0, summarize only sections backed by evidence, and rank multiple root causes by impact. Name every query the report is about: the procedure, function or trigger it runs in (`OBJECT_NAME(object_id)` from `sys.query_store_query`, in that database) or, for ad hoc SQL, its statement text, beside its `query_id` and plan ids. An answer that says only "the lookup" or "the query" leaves the reader unable to find it.
 
 ## Related Skills
 

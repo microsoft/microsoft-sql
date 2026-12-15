@@ -171,7 +171,7 @@ BEGIN
           AS DECIMAL(18,1))                        AS estimated_log_drain_sec
         , CASE
             WHEN ar.availability_mode_desc = 'ASYNCHRONOUS_COMMIT'
-            THEN DATEDIFF(SECOND, drs.last_commit_time, GETUTCDATE())
+            THEN DATEDIFF(SECOND, drs.last_commit_time, pdrs.last_commit_time)
             ELSE NULL
           END                                      AS estimated_data_loss_sec
         , drs.last_sent_time
@@ -185,6 +185,10 @@ BEGIN
         ON drs.replica_id = ar.replica_id
     JOIN sys.availability_groups AS ag
         ON ar.group_id = ag.group_id
+    -- The primary's row of the same database (seen only when connected to the primary)
+    LEFT JOIN sys.dm_hadr_database_replica_states AS pdrs
+        ON pdrs.group_database_id = drs.group_database_id
+       AND pdrs.is_primary_replica = 1
     WHERE ag.name = COALESCE(NULLIF('{{AGName}}', ''), ag.name)
     ORDER BY ag.name, ar.replica_server_name, DB_NAME(drs.database_id)
     OPTION (MAXDOP 1);
@@ -201,7 +205,8 @@ END
 | `sync_state` = 'REVERTING' | Database is in rollback phase — typically after a failover. Monitor until it transitions to SYNCHRONIZED or SYNCHRONIZING. |
 | `last_redone_time` older than {{LookbackMinutes}} minutes | Redo thread may be stuck or blocked. Query `sys.dm_exec_requests` for redo thread waits (Step 9). |
 | `estimated_redo_completion_sec` > 300 | Failover would take > 5 minutes — exceeds typical RTO. Reduce redo queue by addressing secondary bottlenecks. |
-| `estimated_data_loss_sec` > 30 (async replicas) | Potential data loss on failover exceeds 30 seconds. If this is a DR replica, ensure this RPO is acceptable. |
+| `last_redone_time` unchanged between two runs of this query while `redo_queue_size_kb` grew | Redo is stopped, not slow. `redo_rate_kb_sec` keeps its last value while redo is stopped, so `estimated_redo_completion_sec` means nothing here. Check the redo thread on that secondary (Step 9). |
+| `estimated_data_loss_sec` > 30 (async replicas) | The secondary's last commit is more than 30 seconds behind the primary's for that database: potential data loss on a forced failover. If this is a DR replica, ensure this RPO is acceptable. NULL when not connected to the primary. |
 | `suspend_reason` IS NOT NULL | Data movement was explicitly suspended. Common reasons: user action, role change, or redo error. Resume with `ALTER DATABASE ... SET HADR RESUME`. |
 | `estimated_log_drain_sec` > 60 | Log send queue will take > 1 minute to drain. Network may be saturated — see Step 8. |
 
@@ -328,35 +333,42 @@ END
 
 ---
 
-### Step 6: Failover History from Ring Buffers
+### Step 6: Failover History from AlwaysOn_health
 
-Run with the SQL query tool. Queries the AlwaysOn_health Extended Events session
-ring buffer for recent replica state changes and failover events.
+Run with the SQL query tool. Reads the event files of the AlwaysOn_health Extended Events
+session (its only target) for recent replica state changes and failover events.
 
 ```sql
 DECLARE @EngineEdition INT = CAST(SERVERPROPERTY('EngineEdition') AS INT);
 
 IF @EngineEdition NOT IN (5, 12)
 BEGIN
-    -- Replica state change events from AlwaysOn_health XE session
-    SELECT
-        xel.value('(@timestamp)[1]', 'DATETIME2')                                   AS event_time_utc,
-        xel.value('(data[@name="availability_group_name"]/value)[1]', 'VARCHAR(128)')  AS ag_name,
-        xel.value('(data[@name="availability_replica_name"]/value)[1]', 'VARCHAR(128)') AS replica_name,
-        xel.value('(data[@name="previous_state"]/text)[1]', 'VARCHAR(50)')             AS previous_state,
-        xel.value('(data[@name="current_state"]/text)[1]', 'VARCHAR(50)')              AS current_state
-    FROM (
-        SELECT CAST(target_data AS XML) AS target_data
-        FROM sys.dm_xe_sessions AS s
-        JOIN sys.dm_xe_session_targets AS t
-            ON s.address = t.event_session_address
-        WHERE s.name = 'AlwaysOn_health'
-          AND t.target_name = 'ring_buffer'
-    ) AS rb
-    CROSS APPLY target_data.nodes('RingBufferTarget/event[@name="availability_replica_state_change"]') AS xevents(xel)
-    WHERE xel.value('(@timestamp)[1]', 'DATETIME2') >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
-    ORDER BY event_time_utc DESC
-    OPTION (MAXDOP 1);
+    -- Is the AlwaysOn_health XE session running? Its event files stay readable when it is not.
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.dm_xe_sessions WHERE name = 'AlwaysOn_health')
+                THEN 'running' ELSE 'not running' END AS alwayson_health_session;
+
+    -- Replica state change events from the AlwaysOn_health event files
+    -- (a file name without a folder is looked up in the server's error log folder, where the session writes)
+    BEGIN TRY
+        SELECT
+            xel.value('(@timestamp)[1]', 'DATETIME2')                                   AS event_time_utc,
+            xel.value('(data[@name="availability_group_name"]/value)[1]', 'VARCHAR(128)')  AS ag_name,
+            xel.value('(data[@name="availability_replica_name"]/value)[1]', 'VARCHAR(128)') AS replica_name,
+            xel.value('(data[@name="previous_state"]/text)[1]', 'VARCHAR(50)')             AS previous_state,
+            xel.value('(data[@name="current_state"]/text)[1]', 'VARCHAR(50)')              AS current_state
+        FROM (
+            SELECT CAST(event_data AS XML) AS event_data
+            FROM sys.fn_xe_file_target_read_file(N'AlwaysOn_health*.xel', NULL, NULL, NULL)
+            WHERE object_name = 'availability_replica_state_change'
+        ) AS ef
+        CROSS APPLY event_data.nodes('event') AS xevents(xel)
+        WHERE xel.value('(@timestamp)[1]', 'DATETIME2') >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+        ORDER BY event_time_utc DESC
+        OPTION (MAXDOP 1);
+    END TRY
+    BEGIN CATCH
+        SELECT 'AlwaysOn_health event files not read: ' + ERROR_MESSAGE() AS info_message;
+    END CATCH
 
     -- Also check SQL Server error log for AG-related errors (requires elevated permissions)
     -- Error 19407: lease timeout
@@ -386,7 +398,7 @@ END
 | Error 19407 in error log | **Lease timeout** — the AG lease between SQL Server and WSFC expired. Common causes: CPU starvation, VM live migration, clock skew, or aggressive `health_check_timeout`. |
 | Error 35206 in error log | **Connection timeout** — a replica connection timed out. Check network connectivity and `session_timeout` setting (Step 2). |
 | Error 35201 in error log | **AG join error** — a database failed to join the AG. Check database state, log chain, and seeding (Step 11). |
-| No AlwaysOn_health session running | The `AlwaysOn_health` XE session is not active. Enable it with `ALTER EVENT SESSION AlwaysOn_health ON SERVER STATE = START;` — it is critical for AG diagnostics. |
+| `alwayson_health_session` = 'not running' | The `AlwaysOn_health` XE session is not active. Enable it with `ALTER EVENT SESSION AlwaysOn_health ON SERVER STATE = START;` — it is critical for AG diagnostics. |
 
 ---
 

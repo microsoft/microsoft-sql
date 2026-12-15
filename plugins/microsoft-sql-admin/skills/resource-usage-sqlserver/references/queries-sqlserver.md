@@ -210,6 +210,9 @@ OFFSET 0 ROWS FETCH NEXT @MaxSchedulers ROWS ONLY;
 ### Step 3: External Memory Pressure
 
 > Uses `sys.dm_os_sys_memory` and `sys.dm_os_process_memory` to detect OS-level and SQL-internal memory pressure.
+>
+> On Linux and in containers `SQLMemoryUsedMB` (`physical_memory_in_use_kb`) can be larger than `TotalMemoryMB`.
+> When it is, do not report it as memory used: report `SQLCommittedMB` against `SQLTargetMB`.
 
 ```sql
 SET NOCOUNT ON;
@@ -330,6 +333,8 @@ ORDER BY TotalKB DESC;
 ### Step 5: Disk Volume Free Space
 
 > Uses `sys.dm_os_volume_stats` to check free space on disk volumes hosting database files. **SQL Server / MI only** — this DMV is not available on Azure SQL DB or Fabric.
+>
+> One row per volume: free space is read once per database file and changes while the query runs, so the lowest reading is kept. On Linux and in containers `Drive` and `Drive Name` are NULL; `Example File` shows a database file on the volume so it can still be named.
 
 ```sql
 SET NOCOUNT ON;
@@ -339,20 +344,21 @@ SELECT
     vs.volume_mount_point AS [Drive],
     vs.logical_volume_name AS [Drive Name],
     CONVERT(DECIMAL(18,2), vs.total_bytes/1073741824.0) AS [Total Size (GB)],
-    CONVERT(DECIMAL(18,2), vs.available_bytes/1073741824.0) AS [Available Size (GB)],
-    CONVERT(DECIMAL(18,2), vs.available_bytes * 1. / vs.total_bytes * 100.) AS [Free Space %],
+    CONVERT(DECIMAL(18,2), MIN(vs.available_bytes)/1073741824.0) AS [Available Size (GB)],
+    CONVERT(DECIMAL(18,2), MIN(vs.available_bytes) * 1. / vs.total_bytes * 100.) AS [Free Space %],
     CASE
-        WHEN CONVERT(DECIMAL(18,2), vs.available_bytes * 1. / vs.total_bytes * 100.) < @DiskFreeWarningPct
+        WHEN CONVERT(DECIMAL(18,2), MIN(vs.available_bytes) * 1. / vs.total_bytes * 100.) < @DiskFreeWarningPct
         THEN 'WARNING: LOW DISK SPACE'
         ELSE 'OK'
-    END AS [Status]
+    END AS [Status],
+    COUNT(*) AS [Database Files],
+    MIN(f.physical_name) AS [Example File]
 FROM sys.master_files AS f
 CROSS APPLY sys.dm_os_volume_stats(f.database_id, f.[file_id]) AS vs
 GROUP BY
     vs.volume_mount_point,
     vs.logical_volume_name,
-    vs.total_bytes,
-    vs.available_bytes
+    vs.total_bytes
 ORDER BY [Free Space %] ASC;
 ```
 
@@ -518,3 +524,94 @@ SELECT
 FROM SchedulerAgg s
 CROSS JOIN ThreadPool t;
 ```
+
+---
+
+### Step 8: File I/O, Log Flushes and Top Waits
+
+> Uses `sys.dm_io_virtual_file_stats`, the per-database log counters in `sys.dm_os_performance_counters` and
+> `sys.dm_os_wait_stats`. Steps 1 to 7 show CPU, memory, disk space, tempdb and workers; a server whose
+> workload waits on its data or log files is healthy in every one of them. All three results are cumulative
+> (files and log counters since the database came online, waits since the instance started), so they also
+> describe a workload that has already finished.
+
+```sql
+SET NOCOUNT ON;
+DECLARE @MaxResults INT = {{MaxResults}};
+
+-- 8a: file I/O, data and log files, most stalled first
+SELECT TOP (@MaxResults)
+    DB_NAME(vfs.database_id) AS DatabaseName,
+    mf.name AS FileName,
+    mf.type_desc AS FileType,
+    vfs.num_of_reads AS Reads,
+    vfs.num_of_writes AS Writes,
+    CONVERT(DECIMAL(18,2), vfs.num_of_bytes_read / 1048576.0) AS ReadMB,
+    CONVERT(DECIMAL(18,2), vfs.num_of_bytes_written / 1048576.0) AS WrittenMB,
+    CONVERT(DECIMAL(10,2), vfs.io_stall_read_ms * 1.0 / NULLIF(vfs.num_of_reads, 0)) AS AvgReadLatencyMs,
+    CONVERT(DECIMAL(10,2), vfs.io_stall_write_ms * 1.0 / NULLIF(vfs.num_of_writes, 0)) AS AvgWriteLatencyMs,
+    vfs.io_stall AS TotalStallMs
+FROM sys.dm_io_virtual_file_stats(NULL, NULL) AS vfs
+JOIN sys.master_files AS mf
+    ON vfs.database_id = mf.database_id
+    AND vfs.[file_id] = mf.[file_id]
+ORDER BY vfs.io_stall DESC;
+
+-- 8b: log flushes per database; the counters are running totals despite the "/sec" in two names
+SELECT TOP (@MaxResults)
+    RTRIM(instance_name) AS DatabaseName,
+    MAX(CASE WHEN counter_name = 'Log Flushes/sec' THEN cntr_value END) AS LogFlushes,
+    MAX(CASE WHEN counter_name = 'Log Flush Wait Time' THEN cntr_value END) AS LogFlushWaitMs,
+    MAX(CASE WHEN counter_name = 'Write Transactions/sec' THEN cntr_value END) AS WriteTransactions,
+    CONVERT(DECIMAL(18,0),
+        MAX(CASE WHEN counter_name = 'Log Bytes Flushed/sec' THEN cntr_value END) * 1.0
+        / NULLIF(MAX(CASE WHEN counter_name = 'Log Flushes/sec' THEN cntr_value END), 0)) AS AvgBytesPerFlush
+FROM sys.dm_os_performance_counters
+WHERE object_name LIKE '%:Databases%'
+  AND counter_name IN ('Log Flushes/sec', 'Log Flush Wait Time', 'Write Transactions/sec', 'Log Bytes Flushed/sec')
+  AND instance_name NOT IN ('_Total', 'mssqlsystemresource')
+GROUP BY instance_name
+ORDER BY LogFlushWaitMs DESC;
+
+-- 8c: top waits since the instance started, idle and background waits left out
+SELECT TOP (@MaxResults)
+    wait_type AS WaitType,
+    waiting_tasks_count AS Waits,
+    wait_time_ms AS WaitMs,
+    CONVERT(DECIMAL(10,2), wait_time_ms * 1.0 / NULLIF(waiting_tasks_count, 0)) AS AvgWaitMs,
+    signal_wait_time_ms AS SignalWaitMs
+FROM sys.dm_os_wait_stats
+WHERE waiting_tasks_count > 0
+  AND wait_type NOT LIKE 'SLEEP[_]%'
+  AND wait_type NOT LIKE 'BROKER[_]%'
+  AND wait_type NOT LIKE 'XE[_]%'
+  AND wait_type NOT LIKE 'HADR[_]%'
+  AND wait_type NOT LIKE 'QDS[_]%'
+  AND wait_type NOT LIKE 'PWAIT[_]%'
+  AND wait_type NOT LIKE 'FT[_]%'
+  AND wait_type NOT LIKE 'SQLTRACE[_]%'
+  AND wait_type NOT LIKE 'PREEMPTIVE[_]XE[_]%'
+  AND wait_type NOT IN (
+        'WAITFOR', 'LAZYWRITER_SLEEP', 'REQUEST_FOR_DEADLOCK_SEARCH', 'CLR_MANUAL_EVENT', 'CLR_AUTO_EVENT',
+        'CLR_SEMAPHORE', 'DISPATCHER_QUEUE_SEMAPHORE', 'SP_SERVER_DIAGNOSTICS_SLEEP', 'DIRTY_PAGE_POLL',
+        'CHECKPOINT_QUEUE', 'LOGMGR_QUEUE', 'ONDEMAND_TASK_QUEUE', 'KSOURCE_WAKEUP', 'RESOURCE_QUEUE',
+        'SERVER_IDLE_CHECK', 'SOS_WORK_DISPATCHER', 'WAIT_XTP_OFFLINE_CKPT_NEW_LOG', 'DBMIRROR_EVENTS_QUEUE',
+        'DBMIRRORING_CMD', 'PARALLEL_REDO_WORKER_WAIT_WORK', 'PARALLEL_REDO_DRAIN_WORKER',
+        'PREEMPTIVE_OS_AUTHENTICATIONOPS', 'PREEMPTIVE_OS_LIBRARYOPS', 'VDI_CLIENT_OTHER',
+        'WAIT_FOR_RESULTS', 'STARTUP_DEPENDENCY_MANAGER', 'UCS_SESSION_REGISTRATION')
+ORDER BY wait_time_ms DESC;
+```
+
+**Reading it:**
+- **8a**: `AvgWriteLatencyMs` on a `LOG` file is what every commit pays. A log file with far more writes than
+  any data file, in a database whose statements are cheap, means the workload commits very often.
+- **8b**: `LogFlushes` close to `WriteTransactions` means one flush per transaction; an `AvgBytesPerFlush` of a few
+  kilobytes or less means each transaction is tiny (row-by-row commits). `LogFlushWaitMs` is the time sessions
+  spent waiting for those flushes: compare it with the elapsed time of the slow job. More CPU or memory does
+  not shorten it; fewer, larger transactions or a faster log volume do.
+- **8c**: `WRITELOG` is the commit wait. On Linux and in containers a large part of the same wait is reported
+  as `PREEMPTIVE_OS_FLUSHFILEBUFFERS`: add the two. `PAGEIOLATCH_*` is data file reads, `SOS_SCHEDULER_YIELD`
+  with high signal wait is CPU, `LCK_M_*` is blocking, `RESOURCE_SEMAPHORE` is memory grants.
+- Query Store does not show commit waits: the wait is taken by `COMMIT`, which is not a tracked statement, so a
+  job that is slow because of its commits has statement durations that add up to far less than its elapsed
+  time. That gap is itself the sign to read 8a and 8b.

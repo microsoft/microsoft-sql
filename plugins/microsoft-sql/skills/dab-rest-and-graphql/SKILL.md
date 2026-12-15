@@ -119,11 +119,13 @@ dab update Category --relationship category_books --target.entity Book \
 ```
 
 A many-to-many also needs `--linking.object`, `--linking.source.fields` and
-`--linking.target.fields`. A view needs its key columns marked and cannot carry relationships:
+`--linking.target.fields`. A view needs its key columns named when it is added, or the command is
+refused with `Key-fields are mandatory for views, but not provided.`, and it cannot carry
+relationships:
 
 ```bash
 dab add BookDetail --source dbo.vw_book_details --source.type view \
-  --fields.name "id" --fields.primary-key "true" --permissions "authenticated:read"
+  --source.key-fields "id" --permissions "authenticated:read"
 ```
 
 ## Filter rows with a database policy
@@ -179,10 +181,12 @@ dab validate; echo "exit=$?"
 ```
 
 `0` is the pass. Anything else means one of five ordered stages failed: schema, config properties,
-permissions, database connection, entity metadata. Later stages are skipped, so fix the first.
+permissions, database connection, entity metadata. 2.1.7 prints what failed at each stage in one
+run (a schema error, a config error and the connection failure came out together) and ends
+`info: Config is invalid.`, so read every `fail:` line and not only the last.
 With 2.0.9 a failure can print only `fail: Config is invalid.` and exit 255, naming no stage and no
-reason, and a debug log level adds nothing. Learn documents a named error on that line, so walk
-the five stages yourself rather than waiting to be told.
+reason, and a debug log level adds nothing. Learn documents a named error on that line, so on that
+version walk the five stages yourself rather than waiting to be told.
 
 ```bash
 dab auto-config-simulate --output matched.csv

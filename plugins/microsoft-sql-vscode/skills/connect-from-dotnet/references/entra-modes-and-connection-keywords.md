@@ -1,7 +1,6 @@
 # Microsoft Entra ID modes and connection string keywords
 
-`Microsoft.Data.SqlClient` reference detail. SKILL.md carries the three modes most
-applications need and the defaults that change behaviour; this file carries the full lists.
+Use these `Microsoft.Data.SqlClient` settings when the basic connection example does not fit the host.
 
 - [Authentication modes](#authentication-modes)
 - [Encryption keywords](#encryption-keywords)
@@ -9,9 +8,8 @@ applications need and the defaults that change behaviour; this file carries the 
 
 ## Authentication modes
 
-Every value accepted by the `Authentication` connection string keyword, with the driver version it
-arrived in. All of them need the `Microsoft.Data.SqlClient.Extensions.Azure` package reference on
-7.0 and later.
+Built-in Entra modes for the `Authentication` keyword. On 7.0 and later these require the
+Azure extension, which automatically registers the providers. `Sql Password` is not an Entra mode.
 
 | Value | From | Use it for |
 |---|---|---|
@@ -19,9 +17,9 @@ arrived in. All of them need the `Microsoft.Data.SqlClient.Extensions.Azure` pac
 | `Active Directory Default` | 3.0.0 | Development machines and CI, where the credential varies |
 | `Active Directory Workload Identity` | 5.2.0 | A federated identity on a Kubernetes-style host |
 | `Active Directory Service Principal` | 2.0.0 | A registered app, client id in `User Id`, secret in `Password` |
-| `Active Directory Interactive` | 2.0.0 | A person at a browser, with multifactor authentication |
+| `Active Directory Interactive` | 1.0 (.NET Framework), 2.0 across targets | A person at a browser, with multifactor authentication |
 | `Active Directory Device Code Flow` | 2.1.0 | A host with no browser. Raise `Connect Timeout` for the sign-in |
-| `Active Directory Integrated` | 2.0.0 | A domain-joined Windows client |
+| `Active Directory Integrated` | 1.0 (.NET Framework), 2.0 across targets | A domain-joined client configured for integrated authentication |
 | `Active Directory Password` | 1.0 | Nothing. Deprecated, and obsolete in 7.0 |
 
 `Active Directory Default` walks a chain of credential providers on every first connection, failing
@@ -55,3 +53,11 @@ The builder reports the library default; from version 5 the effective default is
 Database endpoints and again for serverless ones, so read the current number from
 [SqlConnection.ConnectionString](https://learn.microsoft.com/dotnet/api/microsoft.data.sqlclient.sqlconnection.connectionstring)
 rather than from the builder.
+
+## Microsoft Learn
+
+- [Microsoft Entra authentication](https://learn.microsoft.com/sql/connect/ado-net/sql/azure-active-directory-authentication)
+- [List resolved packages for a framework](https://learn.microsoft.com/dotnet/core/tools/dotnet-package-list)
+- [Encryption and certificate validation](https://learn.microsoft.com/sql/connect/ado-net/encryption-and-certificate-validation)
+- [Add typed SqlCommand parameters](https://learn.microsoft.com/dotnet/api/microsoft.data.sqlclient.sqlparametercollection.add)
+- [USER_NAME returns the database user in the current context](https://learn.microsoft.com/sql/t-sql/functions/user-name-transact-sql)
