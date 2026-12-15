@@ -193,7 +193,7 @@ INNER JOIN sys.query_store_runtime_stats_interval rsi
 -- Include overlapping Query Store intervals. Aggregates may include earlier executions.
 WHERE rsi.end_time > DATEADD(MINUTE, -60, GETUTCDATE())
   AND q.is_internal_query = 0
-GROUP BY q.query_id, ws.wait_category_desc
+GROUP BY q.query_id, q.query_hash, ws.wait_category_desc
 ORDER BY [Total Wait Time (ms)] DESC;
 ```
 

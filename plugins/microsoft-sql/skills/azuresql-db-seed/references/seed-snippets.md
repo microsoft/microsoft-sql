@@ -190,6 +190,7 @@ tools image, so run it via `docker exec`. Copy the file in first, and stage into
 columns match the CSV so the `IDENTITY` column is not in the mapping:
 
 ```bash
+set +x
 export MSYS_NO_PATHCONV=1
 docker cp authors.csv "${CONTAINER_NAME:-sqldb}":/tmp/authors.csv
 
@@ -197,10 +198,10 @@ docker cp authors.csv "${CONTAINER_NAME:-sqldb}":/tmp/authors.csv
 SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d appdb \
   -Q "DROP TABLE IF EXISTS dbo.author_stage; CREATE TABLE dbo.author_stage (full_name NVARCHAR(200), country NVARCHAR(100));"
 
-# Enter the administrator password at the bcp prompt in an interactive terminal.
+# Supply the bcp password on stdin so this works without a terminal. Keep shell tracing off.
 # -c character mode, -t field terminator, -F 2 first data row (skip header), -d appdb target db,
 # -u trusts the container's self-signed cert (bcp uses ODBC Driver 18, which validates certs by default).
-docker exec -it "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/bcp dbo.author_stage in /tmp/authors.csv \
+printf '%s\n' "$MSSQL_SA_PASSWORD" | docker exec -i "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/bcp dbo.author_stage in /tmp/authors.csv \
   -S localhost -U sa -d appdb -u \
   -c -t ',' -F 2 -b 10000
 

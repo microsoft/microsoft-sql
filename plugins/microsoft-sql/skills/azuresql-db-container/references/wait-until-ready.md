@@ -11,6 +11,7 @@ Provision `appdb` inside the same loop so readiness and provisioning happen
 together:
 
 ```bash
+(
 export MSYS_NO_PATHCONV=1 SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD}"
 name=${CONTAINER_NAME:-sqldb}
 failures=0
@@ -37,6 +38,7 @@ if [ "$ready" != true ]; then
   exit 1
 fi
 echo "ready"
+)
 ```
 
 Why each flag matters:

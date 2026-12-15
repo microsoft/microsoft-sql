@@ -93,9 +93,10 @@ stack and need the matching runnable recipe:
 container's self-signed certificate, `-F 2` skips the header row):
 
 ```bash
+set +x
 export MSYS_NO_PATHCONV=1
 docker cp authors.csv "${CONTAINER_NAME:-sqldb}":/tmp/authors.csv
-docker exec -it "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/bcp dbo.author_stage in /tmp/authors.csv \
+printf '%s\n' "$MSSQL_SA_PASSWORD" | docker exec -i "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/bcp dbo.author_stage in /tmp/authors.csv \
   -S localhost -U sa -d appdb -u -c -t ',' -F 2
 ```
 

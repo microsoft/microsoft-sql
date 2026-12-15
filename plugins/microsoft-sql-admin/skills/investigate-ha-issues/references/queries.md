@@ -618,7 +618,9 @@ IF @EngineEdition NOT IN (5, 12)
 BEGIN
     SELECT
           ag.name                                      AS ag_name
-        , DB_NAME(drs.database_id)                     AS database_name
+        , COALESCE(adc.database_name, pss.local_database_name, DB_NAME(drs.database_id)) AS database_name
+        , das.operation_id
+        , das.is_source
         , drs.is_primary_replica
         , drs.synchronization_state_desc               AS sync_state
         , drs.synchronization_health_desc              AS sync_health
@@ -627,7 +629,7 @@ BEGIN
         , das.completion_time                          AS seeding_completion_time
         , das.failure_state_desc
         , pss.internal_state_desc                      AS physical_seeding_state
-        , CAST(pss.transfer_rate_bytes_per_second / 1024 / 1024 AS DECIMAL(10,1)) AS transfer_rate_mb_sec
+        , CAST(pss.transfer_rate_bytes_per_second / 1048576.0 AS DECIMAL(10,1)) AS transfer_rate_mb_sec
         , CAST(pss.transferred_size_bytes / 1048576 AS BIGINT)   AS transferred_mb
         , CAST(pss.database_size_bytes / 1048576 AS BIGINT)      AS database_size_mb
         , CAST(
@@ -636,15 +638,20 @@ BEGIN
           AS DECIMAL(5,1))                             AS pct_complete
         , pss.start_time_utc                           AS physical_start_time_utc
         , pss.end_time_utc                             AS physical_end_time_utc
-        , pss.error_code
+        , das.error_code
+        , pss.failure_code
+        , pss.failure_message
     FROM sys.dm_hadr_automatic_seeding AS das
+    JOIN sys.availability_groups AS ag ON ag.group_id = das.ag_id
     LEFT JOIN sys.dm_hadr_physical_seeding_stats AS pss
-        ON das.ag_id = pss.ag_id
-       AND das.ag_db_id = pss.ag_db_id
-    JOIN sys.dm_hadr_database_replica_states AS drs
-        ON das.ag_db_id = drs.group_database_id
-    JOIN sys.availability_groups AS ag
-        ON drs.group_id = ag.group_id
+        ON pss.local_physical_seeding_id = das.operation_id
+    LEFT JOIN sys.availability_databases_cluster AS adc
+        ON adc.group_id = das.ag_id AND adc.group_database_id = das.ag_db_id
+    -- Keep the operation even before the receiving replica has a database state row.
+    LEFT JOIN sys.dm_hadr_database_replica_states AS drs
+        ON drs.group_id = das.ag_id AND drs.group_database_id = das.ag_db_id
+       AND ((das.is_source = 1 AND drs.replica_id = das.ag_remote_replica_id)
+         OR (das.is_source = 0 AND drs.is_local = 1))
     WHERE das.start_time IS NOT NULL
       AND ag.name = COALESCE(NULLIF('{{AGName}}', ''), ag.name)
     ORDER BY das.start_time DESC
@@ -658,8 +665,8 @@ END
 |-----------|--------|
 | `failure_state_desc` IS NOT NULL | Seeding failed. Common error codes: 3257 (disk full — free space on secondary), 33111 (certificate missing — configure endpoint certificates), 17 (timeout — check network). |
 | `transfer_rate_mb_sec` < 10 on fast network | Network bottleneck during seeding. Check if other AG traffic is competing, or if network bandwidth is limited between replicas. |
-| `pct_complete` stuck at same value | Seeding may be stalled. Check `error_code` for details. Cancel and retry, or switch to manual seeding via backup/restore. |
-| `seeding_state` = 'completed' but `sync_state` != 'SYNCHRONIZED' | Seeding finished but database hasn't caught up. Allow time for redo to process, or check redo thread (Step 9). |
+| `pct_complete` unchanged during transfer | Compare transferred bytes across samples. This ratio uses allocated database size and can stay below 100 even on success. Use `seeding_state` and `physical_seeding_state` to determine completion. Check `error_code`, `failure_code` and `failure_message` before deciding whether to retry. |
+| `seeding_state` = 'COMPLETED' but `sync_state` != 'SYNCHRONIZED' | Check the receiving replica and its availability mode. An asynchronous replica can remain `SYNCHRONIZING` after seeding. A missing sync state can mean the replica is still joining. |
 | `transfer_rate_mb_sec` / `pct_complete` are NULL | Physical seeding stats not available — seeding may have completed and stats expired, or `sys.dm_hadr_physical_seeding_stats` is not populated on this replica. Use `seeding_state` and `seeding_completion_time` for status. |
 | No rows returned | No automatic seeding in progress or history. If expecting seeding, verify `seeding_mode` = 'AUTOMATIC' in Step 2 and check AG error log. |
 

@@ -72,58 +72,70 @@ flags make a SQL error set the exit code so transient startup errors (e.g.
 
 ```bash
 # Run in Bash or zsh. Set HOST_PORT explicitly if Python 3 is unavailable.
-export MSYS_NO_PATHCONV=1
-: "${MSSQL_SA_PASSWORD:?Set the existing administrator password or a new development secret}"
-export MSSQL_SA_PASSWORD SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
-name=${CONTAINER_NAME:-sqldb}
-image=mcr.microsoft.com/mssql/azure-sql-db-server
-if current=$(docker container inspect --format '{{.Config.Image}}' "$name" 2>/dev/null); then
-  case "$current" in
-    "$image"|"$image":*|"$image"@*) ;;
-    *) echo "Container $name uses $current. Choose a new CONTAINER_NAME." >&2; exit 1 ;;
+start_azure_sql() {
+  local name image current port id endpoint attempt failures ready last_error
+  export MSYS_NO_PATHCONV=1
+  if [ -z "${MSSQL_SA_PASSWORD:-}" ]; then
+    echo "Set MSSQL_SA_PASSWORD before starting the container." >&2
+    return 1
+  fi
+  export MSSQL_SA_PASSWORD SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
+  name=${CONTAINER_NAME:-sqldb}
+  image=mcr.microsoft.com/mssql/azure-sql-db-server
+  if current=$(docker container inspect --format '{{.Config.Image}}' "$name" 2>/dev/null); then
+    case "$current" in
+      "$image"|"$image":*|"$image"@*) ;;
+      *) echo "Container $name uses $current. Choose a new CONTAINER_NAME." >&2; return 1 ;;
+    esac
+    docker start "$name" >/dev/null || return 1
+  else
+    port=${HOST_PORT:-}
+    if [ -z "$port" ]; then
+      port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])') || return 1
+    fi
+    id=$(docker create --name "$name" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
+      -p "127.0.0.1:${port}:1433" "${image}:latest") || return 1
+    if ! docker start "$id" >/dev/null; then
+      # Only this newly created container belongs to this attempt.
+      docker rm "$id" >/dev/null
+      echo "Start failed. Check the port or unset HOST_PORT before retrying." >&2
+      return 1
+    fi
+  fi
+  endpoint=$(docker port "$name" 1433/tcp) || return 1
+  case "$endpoint" in
+    127.0.0.1:*) ;;
+    *) echo "Check the port mapping for $name before connecting." >&2; return 1 ;;
   esac
-  docker start "$name" >/dev/null || exit 1
-else
-  port=${HOST_PORT:-}
-  if [ -z "$port" ]; then
-    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])') || exit 1
+  port=${endpoint#127.0.0.1:}
+  case "$port" in ''|*[!0-9]*) echo "Expected one loopback port." >&2; return 1 ;; esac
+  failures=0
+  ready=false
+  for ((attempt=1; attempt<=60; attempt++)); do
+    if [ "$(docker inspect --format '{{.State.Running}}' "$name")" != true ]; then
+      echo "Container $name stopped. Check its logs." >&2
+      return 1
+    fi
+    if last_error=$(docker exec -e SQLCMDPASSWORD "$name" /opt/mssql-tools18/bin/sqlcmd \
+        -S localhost -U sa -d master -C -b -l 2 -t 10 \
+        -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" 2>&1); then
+      ready=true
+      break
+    fi
+    case "$last_error" in
+      *"Login failed"*) failures=$((failures+1)); if [ "$failures" -ge 5 ]; then break; fi ;;
+      *) failures=0 ;;
+    esac
+    sleep 2
+  done
+  if [ "$ready" != true ]; then
+    printf '%s\n' "$last_error" >&2
+    return 1
   fi
-  docker run -d --name "$name" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
-    -p "127.0.0.1:${port}:1433" "${image}:latest" >/dev/null || exit 1
-fi
-endpoint=$(docker port "$name" 1433/tcp) || exit 1
-case "$endpoint" in
-  127.0.0.1:*) ;;
-  *) echo "Check the port mapping for $name before connecting." >&2; exit 1 ;;
-esac
-HOST_PORT=${endpoint#127.0.0.1:}
-case "$HOST_PORT" in ''|*[!0-9]*) echo "Expected one loopback port." >&2; exit 1 ;; esac
-export HOST_PORT
-echo "export HOST_PORT=$HOST_PORT"
-failures=0
-ready=false
-for ((attempt=1; attempt<=60; attempt++)); do
-  if [ "$(docker inspect --format '{{.State.Running}}' "$name")" != true ]; then
-    echo "Container $name stopped. Check its logs." >&2
-    exit 1
-  fi
-  if last_error=$(docker exec -e SQLCMDPASSWORD "$name" /opt/mssql-tools18/bin/sqlcmd \
-      -S localhost -U sa -d master -C -b -l 2 -t 10 \
-      -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" 2>&1); then
-    ready=true
-    break
-  fi
-  case "$last_error" in
-    *"Login failed"*) failures=$((failures+1)); if [ "$failures" -ge 5 ]; then break; fi ;;
-    *) failures=0 ;;
-  esac
-  sleep 2
-done
-if [ "$ready" != true ]; then
-  printf '%s\n' "$last_error" >&2
-  exit 1
-fi
-echo "ready on localhost,$HOST_PORT"
+  export HOST_PORT="$port"
+  echo "ready on localhost,$HOST_PORT"
+}
+start_azure_sql
 ```
 
 A `master` connection is for provisioning only; do real work on `appdb`.

@@ -2,8 +2,7 @@
 
 Per-stack skeletons wired to the Azure SQL Database container. Every snippet assumes the
 container is running and **appdb is already provisioned on a master connection** (see the
-canonical start recipe in SKILL.md). Apps read `SQL_CONNECTION_STRING`; ORMs that need a URL
-also read `DATABASE_URL`. Image is
+canonical start recipe in SKILL.md). Most apps read `SQL_CONNECTION_STRING`. Prisma uses `DATABASE_URL` and the FastAPI example uses four ODBC settings. Image is
 `mcr.microsoft.com/mssql/azure-sql-db-server:latest` (NOT the
 `mcr.microsoft.com/mssql/server` SQL Server image). The image is public on Microsoft Container
 Registry. There is nothing to sign up for and no `docker login`. It has native `linux/amd64` and
@@ -111,20 +110,33 @@ For the migration workflow in depth, see the **azuresql-db-schema-migration** sk
 
 ## FastAPI (SQLAlchemy / pyodbc)
 
-`.env`:
+Install `sqlalchemy`, `pyodbc`, `python-dotenv` and Microsoft ODBC Driver 18 for SQL Server.
+This example reads four settings instead of `SQL_CONNECTION_STRING`. Set them in the process
+environment or in a gitignored `.env` next to `db.py`. Replace both placeholders with the
+actual published port and local fixture password. These are literal values. Escape embedded
+single quotes and backslashes in a single-quoted `.env` value.
 
-```
-SQL_CONNECTION_STRING=Server=localhost,<HOST_PORT>;Database=appdb;User Id=sa;Password=<MSSQL_SA_PASSWORD>;TrustServerCertificate=true
+```dotenv
+SQL_SERVER=127.0.0.1,<HOST_PORT>
+SQL_DATABASE=appdb
+SQL_USER=sa
+SQL_PASSWORD='<MSSQL_SA_PASSWORD>'
 ```
 
 Provision appdb on master before the app connects (see
 [Provision appdb first](#provision-appdb-first-every-stack-below-assumes-this-has-run)).
+Use a least-privilege database user for application access once provisioned.
 
-`db.py`: supply server (including the published port), database, user and password separately for ODBC. This example trusts the local development certificate.
+`db.py` builds the ODBC string and trusts the local development certificate. Existing
+environment settings take precedence over `.env`.
 
 ```python
 import os, urllib.parse
+from pathlib import Path
+from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
+
+load_dotenv(Path(__file__).with_name(".env"), interpolate=False)
 
 def odbc_value(key):
     return "{" + os.environ[key].replace("}", "}}") + "}"

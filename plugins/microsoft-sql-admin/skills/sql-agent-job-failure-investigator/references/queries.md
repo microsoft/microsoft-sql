@@ -297,7 +297,19 @@ SELECT
     CASE WHEN owner_principal.sid IS NULL THEN 0 ELSE 1 END AS owner_resolves,
     owner_principal.type_desc AS owner_type,
     owner_principal.is_disabled AS owner_is_disabled,
-    IS_SRVROLEMEMBER(N'sysadmin', SUSER_SNAME(j.owner_sid)) AS owner_is_sysadmin,
+    CASE
+        WHEN EXISTS (
+            SELECT 1
+            FROM sys.server_role_members AS rm
+            JOIN sys.server_principals AS r ON r.principal_id = rm.role_principal_id
+            WHERE rm.member_principal_id = owner_principal.principal_id
+              AND r.name = N'sysadmin'
+        ) THEN 1
+        WHEN IS_SRVROLEMEMBER(N'sysadmin', owner_principal.name) = 1
+             AND owner_principal.name IS NOT NULL THEN 1
+        WHEN owner_principal.type = 'S' THEN IS_SRVROLEMEMBER(N'sysadmin', owner_principal.name)
+        ELSE NULL
+    END AS owner_is_sysadmin,
     last_success.instance_id AS last_success_instance_id,
     last_success.success_time,
     last_success.run_duration AS last_success_run_duration
@@ -323,7 +335,8 @@ WHERE j.name = @JobName;
 A missing owner principal is actionable evidence. A missing last-success row means no successful
 outcome is retained; it does not prove that the job has never succeeded. For T-SQL steps, a
 sysadmin owner generally causes execution under the SQL Server Agent service context; a
-non-sysadmin owner uses impersonation. Treat an unknown membership result as an evidence gap.
+non-sysadmin owner uses impersonation. A Windows identity can return a false negative when the domain is unreachable.
+If `owner_is_sysadmin` is NULL, verify membership before inferring either execution context.
 This describes SQL execution context, not the filesystem identity for a backup or restore. Disk
 access uses the Database Engine service's operating-system account; job ownership and the history
 message alone do not identify that account. Verify it separately or report it as unknown.
