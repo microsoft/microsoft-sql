@@ -38,7 +38,7 @@ for restoring an existing `.bacpac` use **azuresql-db-import**.
 Seeding into a database that does not exist fails. Create appdb on a **master** connection first:
 
 ```bash
-docker exec sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
   -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
 ```
 
@@ -82,7 +82,7 @@ Open [references/seed-snippets.md](references/seed-snippets.md) once you know yo
 stack and need the matching runnable recipe:
 
 - **T-SQL**: multi-table seed in FK order (`dbo.author` -> `dbo.book`) run via
-  `docker exec -i sqldb ... -d appdb -i seed.sql`, plus the set-based "generate 1000 rows" example.
+  `docker exec -i "${CONTAINER_NAME:-sqldb}" ... -d appdb -i seed.sql`, plus the set-based "generate 1000 rows" example.
 - **Bulk load**: `bcp` for local CSV files, and `BULK INSERT` from Azure Blob Storage (the engine does not read local files: local `BULK INSERT` and `OPENROWSET(BULK ...)` fail with `Msg 12713`, Azure-parity).
 - **Node**: `@faker-js/faker` generating rows, inserted with the `mssql` driver using parameters.
 - **Python**: `Faker` generating rows, inserted with `pyodbc` (ODBC Driver 18) using parameters.
@@ -92,9 +92,9 @@ stack and need the matching runnable recipe:
 container's self-signed certificate, `-F 2` skips the header row):
 
 ```bash
-docker cp authors.csv sqldb:/tmp/authors.csv
-docker exec sqldb /opt/mssql-tools18/bin/bcp dbo.author_stage in /tmp/authors.csv \
-  -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -d appdb -u -c -t ',' -F 2
+docker cp authors.csv "${CONTAINER_NAME:-sqldb}":/tmp/authors.csv
+docker exec -it "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/bcp dbo.author_stage in /tmp/authors.csv \
+  -S localhost -U sa -d appdb -u -c -t ',' -F 2
 ```
 
 The staging table and the follow-up insert into the real table are in
@@ -121,9 +121,9 @@ What else a seed script has to get right with `bcp` and `sqlcmd` on this image:
   file in first.
 - A file copied in with `docker cp` belongs to root, and commands run with
   `docker exec` run as the engine's user, `mssql`. `bcp` can read the copy, but
-  `docker exec sqldb rm /tmp/authors.csv` fails with `Operation not permitted`,
+  `docker exec "${CONTAINER_NAME:-sqldb}" rm /tmp/authors.csv` fails with `Operation not permitted`,
   and so does writing to that path from inside the container. Remove the copy
-  as root, `docker exec -u 0 sqldb rm -f /tmp/authors.csv`, and do not let a
+  as root, `docker exec -u 0 "${CONTAINER_NAME:-sqldb}" rm -f /tmp/authors.csv`, and do not let a
   failed clean-up fail a load that worked.
 - A header line that does not fit the column types is rejected with a cast
   error, but the other rows load and the exit code is 0. Pass `-F 2`, and do not

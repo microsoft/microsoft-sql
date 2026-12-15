@@ -73,7 +73,7 @@ The guard lets the script run again: without it a second run fails with
 database"). `ALTER ROLE ... ADD MEMBER` can be repeated as it is.
 
 When `sqlcmd` runs the file, pass the secret as a scripting variable rather than
-writing it into the file: `sqlcmd ... -d appdb -v APP_PASSWORD="$AZURE_SQL_APP_PASSWORD" -i app-user.sql`,
+writing it into the file: `APP_PASSWORD="$AZURE_SQL_APP_PASSWORD" sqlcmd ... -d appdb -i app-user.sql`,
 with `N'$(APP_PASSWORD)'` in the statement. `sqlcmd` substitutes the value as
 text, so the value must not contain a single quote: have the secret source issue
 one without (hex or base64url output has none), or have the caller double any

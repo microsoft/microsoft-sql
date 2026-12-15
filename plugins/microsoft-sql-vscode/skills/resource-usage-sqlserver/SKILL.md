@@ -46,7 +46,7 @@ After identifying the bottleneck, use `investigate-sql-cpu-pressure`, `investiga
   (`mssql_list_database_connections`, `mssql_connect_database`, then `mssql_execute_query`); any
   other SQL tool the agent host provides for running T-SQL and reading result sets;
   [`sqlcmd`](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-utility) from a terminal. If the
-  SQL Tools MCP server is not connected or lists no connections, follow the the SQL tools of the Visual Studio Code MSSQL extension; this plugin does not ship the standalone SQL Tools MCP server
+  SQL Tools MCP server is not connected or lists no connections, use the SQL tools in the Visual Studio Code MSSQL extension; this plugin does not ship the standalone SQL Tools MCP server
   skill, which asks before installing or configuring anything. If no SQL tool can be made available,
   give the user the T-SQL to run and ask for the results.
 - Least privilege: connect that tool with a diagnostic login that cannot write, for example one that
@@ -306,9 +306,9 @@ If you would like details on any of the analysis sections, please let me know.
 
 ### Follow-Up Guidance
 - After presenting the report, if a specific area shows issues, suggest deeper investigation using related skills:
-  - High CPU → the `investigate-sql-cpu-pressure` and read-only wait-category analysis using the host SQL toolss
+  - High CPU → the `investigate-sql-cpu-pressure` and read-only wait-category analysis using the host SQL tools
   - Memory pressure → the `investigate-sql-memory-issues` skill
   - TempDB contention → review the tempdb configuration (number and sizing of data files) and the workloads creating temp objects or spills
-  - Blocking → the `check-live-blocking` and read-only blocking root-cause investigation using the host SQL toolss
+  - Blocking → the `check-live-blocking` and read-only blocking root-cause investigation using the host SQL tools
   - Slow commits, high log write latency or `WRITELOG` waits → the `investigate-sql-log-io-pressure` skill
   - Slow data reads or `PAGEIOLATCH_*` waits → the `investigate-sql-data-io-pressure` skill

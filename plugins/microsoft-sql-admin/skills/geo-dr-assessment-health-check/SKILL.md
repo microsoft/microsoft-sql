@@ -203,20 +203,20 @@ RETURN; END;
 IF @EE=8 BEGIN
 SELECT TOP({{TopN}}) 'SQL_MI' AS [Platform],DB_NAME(drs.database_id) AS [DatabaseName],
 'SECONDARY' AS [Role],
-v.lag AS [RPOSec],
-CASE WHEN v.lag<5 THEN '<5s' WHEN v.lag<30 THEN '<30s' WHEN v.lag<300 THEN '<5m' ELSE '>5m(risk)' END AS [RPO],
+CASE WHEN v.su=1 THEN NULL ELSE v.lag END AS [RPOSec],
+CASE WHEN v.su=1 THEN 'unknown(suspended)' WHEN v.lag IS NULL THEN 'unknown' WHEN v.lag<5 THEN '<5s' WHEN v.lag<30 THEN '<30s' WHEN v.lag<300 THEN '<5m' ELSE '>5m(risk)' END AS [RPO],
 v.redo AS [RedoQueueKB],drs.log_send_queue_size AS [SendQueueKB],'60-120s' AS [RTO],
 CASE WHEN v.su=1 THEN 'CRITICAL' WHEN v.lag>300 THEN 'CRITICAL' WHEN v.lag>60 OR v.redo>512000 THEN 'WARNING' ELSE 'OK' END AS [Severity],
 CASE WHEN v.su=1 THEN 'RPO?' WHEN v.lag>300 THEN 'RPO>5m' WHEN v.redo>512000 THEN 'Redo>500MB' ELSE 'OK' END AS [Action],@Now AS [AsOf]
-FROM sys.dm_hadr_database_replica_states drs CROSS APPLY(VALUES(ISNULL(drs.secondary_lag_seconds,0),drs.is_suspended,drs.redo_queue_size))v(lag,su,redo)
+FROM sys.dm_hadr_database_replica_states drs CROSS APPLY(VALUES(drs.secondary_lag_seconds,drs.is_suspended,drs.redo_queue_size))v(lag,su,redo)
 WHERE drs.is_primary_replica=0 AND DB_NAME(drs.database_id) NOT IN('master','model','msdb','tempdb') AND (@DB IS NULL OR DB_NAME(drs.database_id)=@DB)
 ORDER BY drs.secondary_lag_seconds DESC OPTION (MAXDOP 1);
 RETURN; END;
 IF @EE IN(1,2,3,4) BEGIN
 IF EXISTS(SELECT 1 FROM sys.dm_hadr_database_replica_states) BEGIN
 SELECT TOP({{TopN}}) 'SQL_SERVER_AG' AS [Platform],ag.name AS [AG],d.name AS [DatabaseName],ar.replica_server_name AS [Replica],ars.role_desc AS [Role],v.am AS [AvMode],
-CASE WHEN v.am='SYNCHRONOUS_COMMIT' AND v.ss='SYNCHRONIZED' THEN 0 ELSE v.lag END AS [RPOSec],
-CASE WHEN v.am='SYNCHRONOUS_COMMIT' AND v.ss='SYNCHRONIZED' THEN '0s(zero loss)' WHEN v.lag IS NULL THEN 'lag on primary' WHEN v.lag<5 THEN '<5s' WHEN v.lag<30 THEN '<30s' WHEN v.lag<300 THEN '<5m' ELSE '>5m(risk)' END AS [RPO],
+CASE WHEN v.su=1 THEN NULL WHEN v.am='SYNCHRONOUS_COMMIT' AND v.ss='SYNCHRONIZED' THEN 0 ELSE v.lag END AS [RPOSec],
+CASE WHEN v.su=1 THEN 'unknown(suspended)' WHEN v.am='SYNCHRONOUS_COMMIT' AND v.ss='SYNCHRONIZED' THEN '0s(zero loss)' WHEN v.lag IS NULL THEN 'lag on primary' WHEN v.lag<5 THEN '<5s' WHEN v.lag<30 THEN '<30s' WHEN v.lag<300 THEN '<5m' ELSE '>5m(risk)' END AS [RPO],
 v.redo AS [RedoQueueKB],drs.redo_rate AS [RedoRateKBps],drs.log_send_queue_size AS [SendQueueKB],
 CASE WHEN ar.failover_mode_desc='AUTOMATIC' THEN 'Seconds(auto)' ELSE 'Manual' END AS [RTO],
 CASE WHEN v.su=1 OR v.cs='DISCONNECTED' THEN 'CRITICAL' WHEN v.am='ASYNCHRONOUS_COMMIT' AND v.lag>300 THEN 'CRITICAL' WHEN v.lag>60 OR v.redo>512000 THEN 'WARNING' ELSE 'OK' END AS [Severity],

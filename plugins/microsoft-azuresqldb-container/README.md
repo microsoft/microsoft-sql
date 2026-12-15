@@ -1,6 +1,6 @@
 # Microsoft Azure SQL Database container
 
-`microsoft-azuresqldb-container` · Version 1.0.0
+`microsoft-azuresqldb-container` · Version 1.1.0
 
 Develop and test applications locally with the Azure SQL Database container, including setup, secure connections, schema and data management, CI, migration from SQL Server containers, local-to-cloud workflows, APIs, and RAG.
 

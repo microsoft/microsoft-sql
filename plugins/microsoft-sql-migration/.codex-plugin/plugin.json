@@ -1,6 +1,6 @@
 {
   "name": "microsoft-sql-migration",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Plan and execute SQL Server migrations to Azure, including target selection, readiness assessment, prerequisite planning, SKU sizing, BACPAC, backup and restore, Log Replay Service, and post-migration validation.",
   "author": {
     "name": "Microsoft"

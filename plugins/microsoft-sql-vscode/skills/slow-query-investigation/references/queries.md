@@ -172,7 +172,8 @@ INNER JOIN sys.query_store_wait_stats ws
     ON p.plan_id = ws.plan_id
 INNER JOIN sys.query_store_runtime_stats_interval rsi
     ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+-- Include overlapping Query Store intervals. Aggregates may include earlier executions.
+WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
   AND q.is_internal_query = 0
 GROUP BY q.query_id, q.query_hash, ws.wait_category_desc
 ORDER BY [Total Wait Time (ms)] DESC
@@ -210,7 +211,7 @@ than their historical baseline — a hallmark of plan regressions and a top caus
     INNER JOIN sys.query_store_runtime_stats rs ON p.plan_id = rs.plan_id
     INNER JOIN sys.query_store_runtime_stats_interval rsi
         ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-    WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
       AND q.is_internal_query = 0
     GROUP BY q.query_id
 ),
@@ -230,8 +231,8 @@ historical AS (
         ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
     -- Historical baseline: 7 days back, excluding the recent lookback window.
     -- Ensure LookbackMinutes < 10080 (7 days) to avoid overlap.
-    WHERE rsi.start_time >= DATEADD(DAY, -7, GETUTCDATE())
-      AND rsi.start_time < DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    WHERE rsi.end_time > DATEADD(DAY, -7, GETUTCDATE())
+      AND rsi.end_time <= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
       AND q.is_internal_query = 0
       -- Only look at queries that also appear in the recent window (reduces scan scope)
       AND q.query_id IN (SELECT query_id FROM recent)
@@ -444,7 +445,7 @@ INNER JOIN sys.query_store_runtime_stats_interval rsi
     ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
 INNER JOIN sys.query_store_plan p ON rs.plan_id = p.plan_id
 INNER JOIN sys.query_store_query q ON p.query_id = q.query_id
-WHERE rsi.start_time >= DATEADD(DAY, -1, GETUTCDATE())
+WHERE rsi.end_time > DATEADD(DAY, -1, GETUTCDATE())
   AND q.is_internal_query = 0
 GROUP BY DATEPART(HOUR, rsi.start_time),
          CASE WHEN ((DATEPART(WEEKDAY, rsi.start_time) + @@DATEFIRST - 1) % 7) IN (0, 6) THEN 'Weekend' ELSE 'Weekday' END

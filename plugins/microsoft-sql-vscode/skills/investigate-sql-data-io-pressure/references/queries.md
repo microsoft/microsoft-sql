@@ -393,11 +393,13 @@ SELECT
            THEN 1 ELSE 0 END                                   AS has_clustered_index_scan
     , CASE WHEN r.plan_xml.exist('//*[local-name()="RelOp"][@PhysicalOp="Index Scan"]') = 1
            THEN 1 ELSE 0 END                                   AS has_index_scan
-    , CASE WHEN r.plan_xml.exist('//*[local-name()="PlanAffectingConvert"]') = 1
-           THEN 1 ELSE 0 END                                   AS has_plan_affecting_convert
+    , CASE WHEN r.plan_xml.exist('//*[local-name()="PlanAffectingConvert"][@ConvertIssue="Seek Plan"]') = 1
+           THEN 1 ELSE 0 END                                   AS has_seek_plan_warning
+    , r.plan_xml.value('(//*[local-name()="PlanAffectingConvert"][@ConvertIssue="Seek Plan"]/@ConvertIssue)[1]', 'NVARCHAR(64)') AS convert_issue
+    , r.plan_xml.value('(//*[local-name()="PlanAffectingConvert"][@ConvertIssue="Seek Plan"]/@Expression)[1]', 'NVARCHAR(300)') AS convert_expression
 FROM TopIORequests r
 WHERE r.plan_xml.exist('//*[local-name()="RelOp"][@PhysicalOp="Table Scan" or @PhysicalOp="Clustered Index Scan" or @PhysicalOp="Index Scan"]') = 1
-   OR r.plan_xml.exist('//*[local-name()="PlanAffectingConvert"]') = 1
+   OR r.plan_xml.exist('//*[local-name()="PlanAffectingConvert"][@ConvertIssue="Seek Plan"]') = 1
 OPTION (MAXDOP 1);
 ```
 
@@ -405,7 +407,7 @@ OPTION (MAXDOP 1);
 
 ```sql
 ;WITH TopStored AS (
-    SELECT TOP ({{TopN}})
+    SELECT TOP (CASE WHEN {{TopN}} > 5 THEN 5 ELSE {{TopN}} END)
           rs.plan_id
         , SUM(rs.avg_physical_io_reads * rs.count_executions)   AS total_physical_reads
         , SUM(rs.count_executions)                              AS total_executions
@@ -441,10 +443,11 @@ SELECT
            THEN 1 ELSE 0 END                                   AS has_clustered_index_scan
     , CASE WHEN x.plan_xml.exist('//*[local-name()="RelOp"][@PhysicalOp="Index Scan"]') = 1
            THEN 1 ELSE 0 END                                   AS has_index_scan
-    , CASE WHEN x.plan_xml.exist('//*[local-name()="PlanAffectingConvert"]') = 1
-           THEN 1 ELSE 0 END                                   AS has_plan_affecting_convert
-    , x.plan_xml.value('(//*[local-name()="PlanAffectingConvert"]/@Expression)[1]', 'NVARCHAR(300)') AS convert_expression
-    , x.plan_xml.value('(//*[local-name()="RelOp"][contains(@PhysicalOp, "Scan")]//*[local-name()="Object"]/@Index)[1]', 'NVARCHAR(128)') AS first_scanned_index
+    , CASE WHEN x.plan_xml.exist('//*[local-name()="PlanAffectingConvert"][@ConvertIssue="Seek Plan"]') = 1
+           THEN 1 ELSE 0 END                                   AS has_seek_plan_warning
+    , x.plan_xml.value('(//*[local-name()="PlanAffectingConvert"][@ConvertIssue="Seek Plan"]/@ConvertIssue)[1]', 'NVARCHAR(64)') AS convert_issue
+    , x.plan_xml.value('(//*[local-name()="PlanAffectingConvert"][@ConvertIssue="Seek Plan"]/@Expression)[1]', 'NVARCHAR(300)') AS convert_expression
+    , x.plan_xml.value('(//*[local-name()="RelOp"][contains(@PhysicalOp, "Scan")]/*/*[local-name()="Object"]/@Index)[1]', 'NVARCHAR(128)') AS first_scanned_index
 FROM Plans AS x
 ORDER BY x.total_physical_reads DESC
 OPTION (MAXDOP 1);

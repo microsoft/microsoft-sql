@@ -65,7 +65,7 @@ Only run a command if you do not already know the answer.
 label; [references/issue-fields.md](references/issue-fields.md) has the command), the host OS (mapped to the
 exact dropdown value) and its architecture (`amd64` or `arm64`), the container runtime and version, the startup
 command, the client tool and its version, what happened, and a minimal set of commands that reproduces it.
-`docker logs sqldb` if the container is what broke.
+`docker logs "${CONTAINER_NAME:-sqldb}"` if the container is what broke.
 
 ## Step 3: redaction (do this before you build anything)
 

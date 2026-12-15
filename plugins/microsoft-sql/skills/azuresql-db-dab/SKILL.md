@@ -91,7 +91,7 @@ export SQL_CONNECTION_STRING
 ```bash
 sql_ready=false
 for _ in $(seq 1 60); do
-  if sqlcmd -S "localhost,$HOST_PORT" -U sa -P "$MSSQL_SA_PASSWORD" -C -d master -Q "SELECT 1" >/dev/null 2>&1; then
+  if SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" sqlcmd -S "localhost,$HOST_PORT" -U sa -l 2 -C -d master -Q "SELECT 1" >/dev/null 2>&1; then
     sql_ready=true
     break
   fi
@@ -101,7 +101,7 @@ if [ "$sql_ready" != true ]; then
   echo "SQL Server did not become ready; do not start DAB." >&2
   exit 1
 fi
-sqlcmd -S "localhost,$HOST_PORT" -U sa -P "$MSSQL_SA_PASSWORD" -C -d master -b \
+SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" sqlcmd -S "localhost,$HOST_PORT" -U sa -l 2 -C -d master -b \
   -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" || exit 1
 ```
 

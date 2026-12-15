@@ -1,5 +1,7 @@
 # Step 6 — Plan Smell Detection
 
+For XML queries with ODBC `sqlcmd`, use `sqlcmd -I` to enable `QUOTED_IDENTIFIER`.
+
 Execute via the SQL query tool. Inspects the live or estimated execution plan XML for known
 query anti-patterns (**plan smells**) that commonly cause CPU pressure or excessive waits.
 Returns only sessions where at least one smell is detected.

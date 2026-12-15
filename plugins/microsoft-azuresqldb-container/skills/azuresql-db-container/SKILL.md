@@ -49,17 +49,16 @@ docker pull mcr.microsoft.com/mssql/azure-sql-db-server:latest   # optional: ste
 
 ### 2. Start the container (canonical recipe)
 
-Reuse the existing Azure SQL container and its published port. For a new container, Docker assigns a free loopback port. Use the existing administrator password on reruns.
+Reuse a matching container. A new container gets a fixed loopback port. For older dynamic mappings, check the printed port after every restart and update saved connection strings. Use the existing administrator password on reruns.
 Open [references/run-the-container.md](references/run-the-container.md) when
 you need Podman, compose, or a named volume instead of this recipe, and
 [references/wait-until-ready.md](references/wait-until-ready.md) when the readiness loop has to change.
 
 ```bash
-# Run in Bash with the password exported for this container.
-(
-set -eu
-: "${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}"
-export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
+# Run in Bash or zsh. Set HOST_PORT explicitly if Python 3 is unavailable.
+export MSYS_NO_PATHCONV=1
+: "${MSSQL_SA_PASSWORD:?Set the existing administrator password or a new development secret}"
+export MSSQL_SA_PASSWORD SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
 name=${CONTAINER_NAME:-sqldb}
 image=mcr.microsoft.com/mssql/azure-sql-db-server
 if current=$(docker container inspect --format '{{.Config.Image}}' "$name" 2>/dev/null); then
@@ -67,30 +66,53 @@ if current=$(docker container inspect --format '{{.Config.Image}}' "$name" 2>/de
     "$image"|"$image":*|"$image"@*) ;;
     *) echo "Container $name uses $current. Choose a new CONTAINER_NAME." >&2; exit 1 ;;
   esac
-  docker start "$name" >/dev/null
+  docker start "$name" >/dev/null || exit 1
 else
+  port=${HOST_PORT:-}
+  if [ -z "$port" ]; then
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])') || exit 1
+  fi
   docker run -d --name "$name" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
-    -p 127.0.0.1::1433 "$image:latest" >/dev/null
+    -p "127.0.0.1:${port}:1433" "${image}:latest" >/dev/null || exit 1
 fi
-endpoint=$(docker port "$name" 1433/tcp)
+endpoint=$(docker port "$name" 1433/tcp) || exit 1
 case "$endpoint" in
   127.0.0.1:*) ;;
-  *) echo "Inspect the existing port mapping for $name before connecting: $endpoint" >&2; exit 1 ;;
+  *) echo "Check the port mapping for $name before connecting." >&2; exit 1 ;;
 esac
+HOST_PORT=${endpoint#127.0.0.1:}
+case "$HOST_PORT" in ''|*[!0-9]*) echo "Expected one loopback port." >&2; exit 1 ;; esac
+export HOST_PORT
+echo "export HOST_PORT=$HOST_PORT"
+failures=0
+ready=false
 for ((attempt=1; attempt<=60; attempt++)); do
-  if docker exec -e SQLCMDPASSWORD "$name" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 \
-    -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"; then
-    echo "ready on localhost,${endpoint##*:}"
-    exit 0
+  if [ "$(docker inspect --format '{{.State.Running}}' "$name")" != true ]; then
+    echo "Container $name stopped. Check its logs." >&2
+    exit 1
   fi
+  if last_error=$(docker exec -e SQLCMDPASSWORD "$name" /opt/mssql-tools18/bin/sqlcmd \
+      -S localhost -U sa -d master -C -b -l 2 -t 10 \
+      -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" 2>&1); then
+    ready=true
+    break
+  fi
+  case "$last_error" in
+    *"Login failed"*) failures=$((failures+1)); if [ "$failures" -ge 5 ]; then break; fi ;;
+    *) failures=0 ;;
+  esac
   sleep 2
 done
-echo "Readiness timed out. Inspect docker logs for $name and check the existing credentials." >&2
-exit 1
-)
+if [ "$ready" != true ]; then
+  printf '%s\n' "$last_error" >&2
+  exit 1
+fi
+echo "ready on localhost,$HOST_PORT"
 ```
 
-**Keep the image current.** `latest` is a moving tag. A plain `docker run` reuses the
+**Keep the image current.** An existing container keeps its original image. To upgrade, pull the image, choose a new `CONTAINER_NAME` and a different host port, migrate the data, verify it, then switch the connection string. Keep the old container until the migration is verified.
+
+ `latest` is a moving tag. A plain `docker run` reuses the
 `:latest` already on disk, so an old pull silently keeps running an older engine and misses recent fixes. Pull
 explicitly to get the newest build:
 
@@ -186,8 +208,8 @@ Postgres/MySQL convention and it is not honored here, so do not rely on it. Seed
 explicitly, AFTER provisioning `appdb`:
 
 ```bash
-docker exec -i sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
-  -d appdb -i /path/in/container/seed.sql
+SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD -i "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -I \
+  -d appdb < seed.sql
 ```
 
 Never seed by running `USE appdb` at the top of a script. Target the database

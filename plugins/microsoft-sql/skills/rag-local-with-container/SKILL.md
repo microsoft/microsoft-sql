@@ -38,9 +38,9 @@ approximate search returning the same rows in the same order. The prototype is n
 
 | What | Container | Azure SQL Database | Consequence |
 |---|---|---|---|
-| Outbound calls from the engine | any public host answers | an Azure domain allowlist, `Msg 31612` before DNS | Works locally, refused in the cloud |
+| Outbound calls from the engine | unlisted domains can fail with `Msg 31612` | Azure domain allowlist | Verify each endpoint in both environments |
 | Row level security beside a vector index | depends on the build: refused (`Msg 37579`, `Msg 42244`) on earlier builds; accepted on 18.0.310.0_253, but the vector index is not used under the policy | accepted, and the vector index is not used under the policy either; undocumented | Current builds agree with the cloud; an earlier build cannot rehearse it |
-| Managed identity for an outbound credential | refused, `Msg 31644` | works | The production identity has no local rehearsal |
+| Managed identity for an outbound credential | unavailable | supported when configured | Test the production identity in Azure |
 
 A fourth is not an engine difference and costs the most: **the code moves unchanged, the corpus
 does not.** A local model and a hosted one are different geometries and usually different
@@ -185,20 +185,11 @@ answers, and the wrong one is to drop it:
 Either way the tenant filter still belongs inside the retrieval query locally, so the query text
 that ships is the query text that was tested.
 
-**Managed identity has no local rehearsal.** The container answers `Msg 31644` and names
-`sp_configure 'allow server scoped db credentials'` as the remedy, and the remedy does not take.
-From a user database `sp_configure` is not there at
-all, `Msg 2812, Could not find stored procedure`. Connected to `master` it runs and stages the value
-without complaint. **`RECONFIGURE` is what refuses**, with
-`Msg 40510, Statement 'CONFIG' is not supported in this version of SQL Server`, so the staged value
-never takes effect and the only sign is a message a reader has to go looking for. Use a key locally
-and an identity in the cloud, keeping the difference in the credential rather than in the code that
-names it.
+**Managed identity needs a cloud test.** Depending on the container build, the request can end the session or return `Msg 31644`. Use a key locally and test the managed identity in Azure.
 
-**The allowlist cannot be tested locally.** The container calls any public host, so a successful
-local call is evidence of nothing. The cloud list is a fixed set of Azure service domains published
-on the `sp_invoke_external_rest_endpoint` page. Check every endpoint the design needs from a cloud
-database before believing it.
+**Check the domain allowlist in both environments.** The current public image also rejects unlisted domains with `Msg 31612`. A local success proves only that the local build permits that host.
+Check the cloud list on the `sp_invoke_external_rest_endpoint` page and verify every endpoint from Azure SQL
+before relying on it.
 
 ## Step 5: make the move
 

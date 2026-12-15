@@ -11,7 +11,7 @@ For a request to set up a future capture (especially over hours or days), load `
 
 Use this skill when the user asks about deadlocks, deadlock reports, or deadlock history on **Azure SQL Database** or **Fabric SQL Database**.
 
-> **Platform Guard**: This skill targets Engine Edition 5 (Azure SQL DB) or 11 (Fabric SQL DB). If the connected database is SQL Server (Engine Edition 1–4) or Managed Instance (Engine Edition 8), use the `deadlock-analysis` skill instead.
+> **Platform Guard**: This skill targets Engine Edition 5 (Azure SQL DB) or 12 (Fabric SQL DB). If the connected database is SQL Server (Engine Edition 1–4) or Managed Instance (Engine Edition 8), use the `deadlock-analysis` skill instead.
 
 > **One database per connection**: on Azure SQL Database a connection is to one database. From a user database, `sys.databases` lists only that database and `master`, `DB_ID('<other database>')` is `NULL`, and `USE` and three-part names are refused (errors 40508 and 40515). The deadlock sessions and reports below belong to the database you are connected to. When the user names another database, open a connection to it by name (the SQL tool's connect call, or `sqlcmd -d <database>`) and run the queries there. Never report that a database does not exist because the current one does not list it; `sys.databases` in `master` lists them all.
 

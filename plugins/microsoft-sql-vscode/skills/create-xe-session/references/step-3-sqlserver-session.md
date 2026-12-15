@@ -17,7 +17,9 @@ If a row exists, do not replace it without explicit approval.
 
 ## Target
 
-Use `event_file` by default:
+On **Azure SQL Managed Instance** (EngineEdition 8), `event_file` requires an Azure Storage blob URL (`https://`) and a server-scoped credential named for the container URL. Verify access before creating the session. For a bounded short capture, `ring_buffer` is an alternative. Skip the local directory steps on Managed Instance.
+
+On **SQL Server**, use `event_file` by default:
 
 1. Run the read-only query below to discover the instance log directory.
 2. Use the directory portion of `ErrorLogFileName`, up to and including its last `\` or `/`; if it

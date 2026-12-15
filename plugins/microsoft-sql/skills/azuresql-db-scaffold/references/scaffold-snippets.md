@@ -120,22 +120,20 @@ SQL_CONNECTION_STRING=Server=localhost,<HOST_PORT>;Database=appdb;User Id=sa;Pas
 Provision appdb on master before the app connects (see
 [Provision appdb first](#provision-appdb-first-every-stack-below-assumes-this-has-run)).
 
-`db.py`: build a SQLAlchemy URL from the canonical string via pyodbc.
+`db.py`: supply server (including the published port), database, user and password separately for ODBC. This example trusts the local development certificate.
 
 ```python
 import os, urllib.parse
 from sqlalchemy import create_engine, text
 
-raw = os.environ["SQL_CONNECTION_STRING"]
-# The canonical string uses ADO.NET keywords. ODBC Driver 18 refuses TrustServerCertificate=true
-# ("Invalid value specified for connection string attribute") and reads Uid=/Pwd=, so translate.
-p = dict(kv.split("=", 1) for kv in raw.split(";") if "=" in kv)
-trust = p.get("TrustServerCertificate", "false").strip().lower() in ("true", "yes")
+def odbc_value(key):
+    return "{" + os.environ[key].replace("}", "}}") + "}"
+
 odbc = (
     "Driver={ODBC Driver 18 for SQL Server};"
-    f"Server={p['Server']};Database={p['Database']};"
-    f"Uid={p['User Id']};Pwd={p['Password']};"
-    f"Encrypt=yes;TrustServerCertificate={'yes' if trust else 'no'}"
+    f"Server={odbc_value('SQL_SERVER')};Database={odbc_value('SQL_DATABASE')};"
+    f"Uid={odbc_value('SQL_USER')};Pwd={odbc_value('SQL_PASSWORD')};"
+    "Encrypt=yes;TrustServerCertificate=yes"
 )
 # SQLAlchemy passes the ODBC string through to the driver.
 url = "mssql+pyodbc:///?odbc_connect=" + urllib.parse.quote_plus(odbc)

@@ -20,7 +20,7 @@ Common failures and their fixes. Symptoms first.
 Check the logs:
 
 ```bash
-docker logs sqldb
+docker logs "${CONTAINER_NAME:-sqldb}"
 ```
 
 A container that actually **exits** is usually a missing `ACCEPT_EULA=Y`. A weak
@@ -38,7 +38,7 @@ like a networking problem and is not one.
 The log is the source of truth:
 
 ```bash
-docker logs sqldb 2>&1 | grep -i password
+docker logs "${CONTAINER_NAME:-sqldb}" 2>&1 | grep -i password
 ```
 
 `MSSQL_SA_PASSWORD` needs 8+ characters with at least three of: upper case, lower
@@ -101,7 +101,7 @@ fails because the database does not exist, provision it on a `master`
 connection first:
 
 ```bash
-SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" docker exec -e SQLCMDPASSWORD sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
+SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" docker exec -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
   -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
 ```
 

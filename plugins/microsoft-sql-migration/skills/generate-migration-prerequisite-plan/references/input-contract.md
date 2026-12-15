@@ -92,8 +92,8 @@ target it chose was expressible until now. Return `unresolved_path` naming the f
 shortlist carries and what the Advisor said would separate them. Do not pick one, and do not ask the
 path questions of a path nobody chose.
 
-**`controlPlane` is a prerequisite selector, not a label.** `azure-arc` pulls in the Arc extension,identity and batch requirements and changes which source-version matrix governs the method —
-standalone Log Replay Service is documented for SQL Server 2008-2022 while the Arc path lists 2025.
+**`controlPlane` is a prerequisite selector, not a label.** `azure-arc` pulls in the Arc extension, identity and batch requirements and changes which source-version matrix governs the method —
+standalone Log Replay Service is documented for SQL Server 2008 and later. Arc orchestration has separate prerequisites.
 It is required by both accepted shapes, so a handoff cannot arrive without one. This page used to
 say that an absent value should be read as `standalone`, which is the defect it was written to
 prevent: a route orchestrated by Arc would have been planned as a standalone migration, missing the

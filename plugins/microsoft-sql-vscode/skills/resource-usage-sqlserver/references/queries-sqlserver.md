@@ -585,7 +585,7 @@ WHERE waiting_tasks_count > 0
   AND wait_type NOT LIKE 'SLEEP[_]%'
   AND wait_type NOT LIKE 'BROKER[_]%'
   AND wait_type NOT LIKE 'XE[_]%'
-  AND wait_type NOT LIKE 'HADR[_]%'
+  AND (wait_type NOT LIKE 'HADR[_]%' OR wait_type = 'HADR_SYNC_COMMIT')
   AND wait_type NOT LIKE 'QDS[_]%'
   AND wait_type NOT LIKE 'PWAIT[_]%'
   AND wait_type NOT LIKE 'FT[_]%'
@@ -609,7 +609,7 @@ ORDER BY wait_time_ms DESC;
   kilobytes or less means each transaction is tiny (row-by-row commits). `LogFlushWaitMs` is the time sessions
   spent waiting for those flushes: compare it with the elapsed time of the slow job. More CPU or memory does
   not shorten it; fewer, larger transactions or a faster log volume do.
-- **8c**: `WRITELOG` is the commit wait. On Linux and in containers a large part of the same wait is reported
+- **8c**: `HADR_SYNC_COMMIT` points to delays confirming commits on synchronous secondaries. `WRITELOG` tracks local log flush waits. On Linux and in containers a large part of the same wait is reported
   as `PREEMPTIVE_OS_FLUSHFILEBUFFERS`: add the two. `PAGEIOLATCH_*` is data file reads, `SOS_SCHEDULER_YIELD`
   with high signal wait is CPU, `LCK_M_*` is blocking, `RESOURCE_SEMAPHORE` is memory grants.
 - Query Store does not show commit waits: the wait is taken by `COMMIT`, which is not a tracked statement, so a

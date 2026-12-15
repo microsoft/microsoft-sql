@@ -98,7 +98,7 @@ same `ALTER ROLE` grants. It needs no containment setting. In that script:
   guard: it can be repeated as it is;
 - the password comes from a variable the caller supplies, never from the file.
   With `sqlcmd` that is a scripting variable: the caller passes
-  `-v APP_PASSWORD="$AZURE_SQL_APP_PASSWORD"` and the script writes
+  `APP_PASSWORD="$AZURE_SQL_APP_PASSWORD" sqlcmd ... -i app-user.sql` and the script writes
   `N'$(APP_PASSWORD)'`. `sqlcmd` puts the value into the statement as text, so
   the secret source must issue a value with no single quote in it (hex or
   base64url output has none); say so in the script's header;
@@ -123,8 +123,7 @@ database fails. Template in
 For Entra (which works on the container too, once enabled), use
 `CREATE USER [name] FROM EXTERNAL PROVIDER` in `appdb`. Enable Entra on the engine
 first by following `references/entra-auth.md` in the **azuresql-db-container** skill before running
-the statement; without that configuration it fails (`Msg 33159` on the public preview image;
-`Msg 33134`, or `Msg 596` and a closed session, on private preview builds). In the
+the statement. Sign in as an authorized Entra administrator. Msg 33159 from `sa` identifies a SQL-authenticated session, so check Entra configuration with an Entra connection. In the
 cloud with SQL auth, `CREATE USER ... WITH PASSWORD` is the norm there. Full
 recipes for every path are in
 [references/auth-and-secrets.md](references/auth-and-secrets.md) when you need a complete

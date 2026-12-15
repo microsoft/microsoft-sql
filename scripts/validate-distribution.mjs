@@ -202,12 +202,12 @@ const expectedSkills = {
 
 const expectedPlugins = Object.keys(expectedSkills).sort();
 const expectedVersions = {
-  "microsoft-azuresqldb-container": "1.0.0",
-  "microsoft-sql": "1.0.0",
-  "microsoft-sql-admin": "1.0.0",
-  "microsoft-sql-fdh": "1.0.0",
-  "microsoft-sql-migration": "1.0.0",
-  "microsoft-sql-vscode": "1.0.0",
+  "microsoft-azuresqldb-container": "1.1.0",
+  "microsoft-sql": "1.1.0",
+  "microsoft-sql-admin": "1.1.0",
+  "microsoft-sql-fdh": "1.1.0",
+  "microsoft-sql-migration": "1.1.0",
+  "microsoft-sql-vscode": "1.1.0",
 };
 const marketplaceFiles = [
   ".agents/plugins/marketplace.json",
@@ -215,7 +215,7 @@ const marketplaceFiles = [
   ".cursor-plugin/marketplace.json",
   ".github/plugin/marketplace.json",
 ];
-const expectedMarketplaceVersion = "1.0.0";
+const expectedMarketplaceVersion = "1.1.0";
 const manifestFiles = [
   "plugin.json",
   ".claude-plugin/plugin.json",
@@ -750,6 +750,74 @@ for (const skillName of uniqueSkills) {
     fail(`skill_feedback.yml: missing skill option ${skillName}`);
   }
 }
+
+async function validateMigrationContracts() {
+  const skills = path.join(root, "plugins", "microsoft-sql-migration", "skills");
+  const advisor = path.join(skills, "recommend-migration-path", "references");
+  const planner = path.join(skills, "generate-migration-prerequisite-plan", "references");
+  const coverage = await readJson(path.join(planner, "advisor-coverage.json"));
+  const catalog = await readJson(path.join(planner, "path-catalog.json"));
+  const survey = await readJson(path.join(planner, "questions.json"));
+  if (!coverage || !catalog || !survey) return;
+  if (JSON.stringify(coverage) !== JSON.stringify(await readJson(path.join(advisor, "advisor-coverage.json")))) {
+    fail("The migration skills disagree on advisor-coverage.json");
+  }
+
+  const knowledge = await readFile(path.join(planner, "knowledge-base.md"), "utf8");
+  const prerequisites = [...knowledge.matchAll(/^\| ((?:COM|P\d+)-\d{3}) \|/gm)].map((row) => row[1]);
+  function checkReferences(label, ids, references) {
+    const known = new Set(ids);
+    if (!ids.length || ids.length !== known.size) fail("Missing or duplicate migration " + label + " IDs");
+    for (const id of new Set(references)) {
+      if (!known.has(id)) fail("Unknown migration " + label + " ID " + id);
+    }
+  }
+  checkReferences("path", catalog.paths.map((p) => p.id), [
+    ...coverage.dispositions.flatMap((row) => row.paths ?? []),
+    ...prerequisites.filter((id) => id.startsWith("P")).map((id) => id.split("-")[0]),
+  ]);
+  checkReferences("question", survey.questions.map((q) => q.id), [
+    ...catalog.commonQuestionFields,
+    ...catalog.paths.flatMap((p) => p.questionFields),
+  ]);
+  checkReferences("prerequisite", prerequisites, survey.questions.flatMap((q) => q.consumedBy));
+
+  const sample = await readFile(path.join(advisor, "sample-recommendation.md"), "utf8");
+  let example;
+  try {
+    example = JSON.parse(sample.match(/```json\s+([\s\S]*?)\s+```/)?.[1]);
+  } catch {
+    fail("Invalid JSON example in sample-recommendation.md");
+    return;
+  }
+  for (const directory of [advisor, planner]) {
+    const schema = await readJson(path.join(directory, "output.schema.json"));
+    if (!schema) continue;
+    const contract = await readFile(path.join(directory, "output-contract.md"), "utf8");
+    const resolve = (field) => field.$ref ? schema.$defs[field.$ref.split("/").at(-1)] : field;
+    const metadata = resolve(schema.properties.metadata);
+    if (directory === advisor) {
+      for (const [label, spec, data] of [["output", schema, example], ["metadata", metadata, example.metadata ?? {}]]) {
+        for (const key of spec.required) {
+          if (!Object.hasOwn(data, key)) fail("Missing recommendation " + label + " field " + key);
+        }
+        for (const key of Object.keys(data)) {
+          if (!Object.hasOwn(spec.properties, key)) fail("Unknown recommendation " + label + " field " + key);
+        }
+      }
+    }
+    for (const [name, field] of Object.entries(metadata.properties)) {
+      const value = resolve(field).const ?? (directory === advisor && name.endsWith("Version") ? example.metadata?.[name] : undefined);
+      if (value === undefined) continue;
+      const matches = contract.split(/\r?\n/).some((line) => line.includes(name) && line.trim().split(/\s+/).includes(value));
+      if (!matches || (directory === advisor && example.metadata?.[name] !== value)) {
+        fail(relative(directory) + ": inconsistent " + name + " in schema, contract or example");
+      }
+    }
+  }
+}
+
+await validateMigrationContracts();
 
 if (errors.length > 0) {
   console.error(`Distribution validation failed with ${errors.length} error(s):`);

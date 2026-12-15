@@ -17,7 +17,9 @@ If a row exists, do not replace it without explicit approval.
 
 ## Target
 
-Use `event_file` by default:
+On **Azure SQL Managed Instance** (EngineEdition 8), `event_file` requires an Azure Storage blob URL (`https://`) and a server-scoped credential named for the container URL. Verify access before creating the session. For a bounded short capture, `ring_buffer` is an alternative. Skip the local directory steps on Managed Instance.
+
+On **SQL Server**, use `event_file` by default:
 
 1. Run the read-only query below to discover the instance log directory.
 2. Use the directory portion of `ErrorLogFileName`, up to and including its last `\` or `/`; if it
@@ -115,3 +117,12 @@ ALTER EVENT SESSION [{{SessionName}}] ON SERVER STATE = START;
 ## Verify
 
 Re-run the existing-session check and report catalog existence plus actual runtime state.
+Check each installed predicate against the requested scope, duration and text filters. Report any missing or different filter before relying on the capture.
+
+```sql
+SELECT e.name, e.predicate
+FROM sys.server_event_sessions AS s
+JOIN sys.server_event_session_events AS e ON e.event_session_id = s.event_session_id
+WHERE s.name = N'{{EscapedSessionName}}'
+OPTION (MAXDOP 1);
+```

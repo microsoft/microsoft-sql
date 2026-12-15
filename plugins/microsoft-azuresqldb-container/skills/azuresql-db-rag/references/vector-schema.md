@@ -152,7 +152,7 @@ Postgres/MySQL convention and is not honored here). Seed explicitly AFTER
 provisioning `appdb`:
 
 ```bash
-docker exec -i -e SQLCMDPASSWORD sqldb /opt/mssql-tools18/bin/sqlcmd \
+docker exec -i -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd \
   -S localhost -U sa -C -b -d appdb -i seed.sql
 ```
 

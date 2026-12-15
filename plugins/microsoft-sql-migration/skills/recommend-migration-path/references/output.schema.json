@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/fredgis/sql-migration-advisor/skills/recommend-migration-path/schemas/output.schema.json",
   "title": "Migration path recommendation",
-  "description": "The object recommend-migration-path produces and generate-migration-prerequisite-plan consumes. reference/output-contract.md remains the prose authority; this file is the machine-checkable form of its section 2 structure and its section 1 vocabularies, so that a contract change which is not mirrored here fails the build instead of surfacing as a handoff that silently accepts the wrong shape. Written in the JSON Schema subset implemented by tests/validate-scenarios.mjs, so the repository can validate against it without a dependency.",
+  "description": "The object recommend-migration-path produces and generate-migration-prerequisite-plan consumes. reference/output-contract.md remains the prose authority; this file is the machine-checkable form of its section 2 structure and its section 1 vocabularies, so that a contract change which is not mirrored here fails the build instead of surfacing as a handoff that silently accepts the wrong shape.",
   "type": "object",
   "required": [
     "metadata",
@@ -382,7 +382,7 @@
             "UNKNOWN",
             null
           ],
-          "description": "Whether the customer accepts a service or capability still in preview. COPILOT-AGENT reads it for the control-plane branch, and it gates the Arc to Azure SQL Database orchestration and the Hyperscale cross-database limited preview. UNKNOWN holds the preview option rather than granting it."
+          "description": "Whether the customer accepts a service or capability still in preview. COPILOT-AGENT reads it for the control-plane branch, and it gates the Arc to Azure SQL Database orchestration, cross-instance Service Broker and the Hyperscale cross-database limited preview. UNKNOWN holds the preview option rather than granting it."
         },
         "recovery_model": {
           "enum": [
@@ -836,7 +836,7 @@
             "fabric",
             "vmware-hcx"
           ],
-          "description": "Which control plane runs the migration. The card already prints this under Assess / orchestrate, but it was absent from the JSON, so native backup/restore through the Azure Arc portal could not be told apart from standalone native backup/restore and the Arc extension, identity and batch prerequisites disappeared at the handoff. It also decides which support matrix applies: standalone LRS is documented for SQL Server 2008-2022 while the Arc route lists 2025."
+          "description": "Which control plane runs the migration. The card already prints this under Assess / orchestrate, but it was absent from the JSON, so native backup/restore through the Azure Arc portal could not be told apart from standalone native backup/restore and the Arc extension, identity and batch prerequisites disappeared at the handoff. It also decides which support matrix applies: standalone LRS is documented for SQL Server 2008 and later. Arc orchestration has separate prerequisites."
         }
       },
       "description": "Invariants 1 and 6: the target named here is eligible or eligible_with_remediation in the trace above, never one marked unsupported. That cross-reference is checked by the skill's self-check, not by this schema."

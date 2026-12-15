@@ -38,7 +38,7 @@
 - [34. Maintenance policy](#34-maintenance-policy)
 
 
-> **Last verified:** 2026-09-12 | **Companion skill:** `generate-migration-prerequisite-plan`
+> **Baseline review:** 2026-09-12 (later changes require current source checks) | **Companion skill:** `generate-migration-prerequisite-plan`
 > **Scope:** prerequisite planning for the 28 migration paths defined below
 
 This knowledge base begins after a migration target and method have been selected. It converts that
@@ -231,7 +231,7 @@ Use when Azure VM replicas are added to or replace replicas in one WSFC availabi
 
 | ID | Prerequisite | Type | Blocking | Owner | Applicability | Evidence required | Official source | Verified |
 | --- | --- | --- | :---: | --- | --- | --- | --- | --- |
-| P09-001 | Use a supported SQL Server 2008–2022 source database in the full recovery model. | required | Yes | DBA | P09 | Version and recovery-model query | [Log Replay Service migration](https://learn.microsoft.com/en-us/azure/azure-sql/managed-instance/log-replay-service-migrate) | 2026-08-13 |
+| P09-001 | Use SQL Server 2008 or later with full recovery. Check target update-policy compatibility with the backup format, especially for SQL Server 2025. | required | Yes | DBA | P09 | Version and recovery-model query | [Log Replay Service migration](https://learn.microsoft.com/en-us/azure/azure-sql/managed-instance/log-replay-service-migrate) | 2026-08-13 |
 | P09-002 | Produce an unbroken full/differential/log backup chain with unique names and chronological availability; prove restore validity before starting LRS. | required | Yes | DBA | P09 | Backup history, checksum/verification and test restore | [Log Replay Service migration](https://learn.microsoft.com/en-us/azure/azure-sql/managed-instance/log-replay-service-migrate) | 2026-08-13 |
 | P09-003 | Prepare Azure Blob containers/layout and grant Read/List-only SAS or managed-identity access without exposing write/delete privileges; use one mechanism or the other on a storage account, never both in parallel, and do not set the SAS permissions through a stored access policy. | required | Yes | Storage and security owners | P09 | Sanitized container layout, role/SAS scope and Blob access test | [Authenticate to your Blob Storage account](https://learn.microsoft.com/en-us/azure/azure-sql/managed-instance/log-replay-service-migrate#authenticate-to-your-blob-storage-account) | 2026-08-13 |
 | P09-004 | Upload the TDE certificate before replaying a TDE-protected database. | conditional | Yes | Security owner | Source database uses TDE | Certificate upload evidence and encrypted restore preflight | [Migrate a TDE certificate to SQL MI](https://learn.microsoft.com/en-us/azure/azure-sql/managed-instance/tde-certificate-migrate) | 2026-08-13 |
@@ -290,7 +290,7 @@ Use when Azure VM replicas are added to or replace replicas in one WSFC availabi
 | P11-022 | Choose a method other than the Import and Export Service when Microsoft Entra authentication requires multifactor authentication, which that service does not support. | conditional | Yes | Security owner | Target authentication requires multifactor authentication | Authentication policy and the selected import method | [BACPAC import limitations](https://learn.microsoft.com/en-us/azure/azure-sql/database/database-import?view=azuresql#limitations) | 2026-08-13 |
 | P11-023 | Import into an **empty** SQL database in Fabric with `sqlpackage /action:import`, connecting with Microsoft Entra ID, because SQL database in Fabric accepts no SQL authentication. | conditional | Yes | Database architect | Target is SQL database in Fabric | An empty target database and a successful Entra ID connection from the SqlPackage host | [SqlPackage for SQL database in Fabric](https://learn.microsoft.com/en-us/fabric/database/sql/sqlpackage) | 2026-11-23 |
 | P11-024 | Confirm the source schema fits the SQL database in Fabric T-SQL surface, and alter it where it does not, before exporting the BACPAC. | conditional | Yes | Database developer | Target is SQL database in Fabric | Schema compatibility report against SQL database in Fabric and the resolved changes | [SqlPackage for SQL database in Fabric](https://learn.microsoft.com/en-us/fabric/database/sql/sqlpackage) | 2026-11-23 |
-| P11-025 | Prove Blob access from the import host or service when the BACPAC is staged in Azure Storage, as the Import and Export Service always does. | conditional | Yes | Network and security owners | The BACPAC is staged in Azure Storage; never SQL database in Fabric, where SqlPackage imports a local file | Sanitized Blob access test | [Import a BACPAC to Azure SQL Database](https://learn.microsoft.com/en-us/azure/azure-sql/database/database-import) | 2026-11-23 |
+| P11-025 | Ask where the BACPAC is stored first. Mark this row not applicable for SqlPackage importing a local file. Prove Blob access from the import host or service when the BACPAC is staged in Azure Storage, as the Import and Export Service always does. | conditional | Yes | Network and security owners | The BACPAC is staged in Azure Storage; never SQL database in Fabric, where SqlPackage imports a local file | Sanitized Blob access test | [Import a BACPAC to Azure SQL Database](https://learn.microsoft.com/en-us/azure/azure-sql/database/database-import) | 2026-11-23 |
 
 ## 15. P12 — Azure SQL Database: Modern DMS Offline
 
@@ -619,9 +619,8 @@ path may serve several combinations provided it carries target-specific conditio
 not permitted is a supported combination with no disposition at all.
 
 `skills/generate-migration-prerequisite-plan/references/advisor-coverage.json` records all 58, and
-`tests/check-prerequisite-skill.mjs` parses the Advisor matrix directly and fails when a supported
-combination is missing, when a disposition names a path that does not exist, or when a
-non-path disposition carries no reason.
+the catalog must cover every supported combination. Each disposition must name an existing path or
+explain why no path exists.
 
 | Disposition | Combinations | Meaning |
 | --- | ---: | --- |
@@ -652,8 +651,8 @@ remove working routes a reader may legitimately choose.
 
 They are therefore marked `standaloneOnly` in `path-catalog.json`, each with a written
 `standaloneReason`, and they are reachable only when the reader selects a target and method
-directly rather than arriving from an Advisor disposition. `tests/check-prerequisite-skill.mjs`
-enforces this in both directions: a path absent from every disposition must declare the flag and a
+directly rather than arriving from an Advisor disposition. This applies in both directions.
+A path absent from every disposition must declare the flag and a
 reason, and a path that any disposition names must not declare it.
 
 Three findings came out of closing these combinations, and each is recorded where it applies rather

@@ -138,10 +138,18 @@ For SQL Server and Azure SQL Managed Instance, collect ownership alongside the d
 SELECT
       d.name AS database_name
     , SUSER_SNAME(d.owner_sid) AS owner_login
-    , CASE WHEN SUSER_SNAME(d.owner_sid) IS NULL THEN NULL
-           ELSE IS_SRVROLEMEMBER(N'sysadmin', SUSER_SNAME(d.owner_sid))
+    , CASE WHEN EXISTS (
+               SELECT 1 FROM sys.server_role_members AS rm
+               JOIN sys.server_principals AS role ON role.principal_id = rm.role_principal_id
+               WHERE rm.member_principal_id = owner_login.principal_id AND role.name = N'sysadmin'
+           ) THEN 1
+           WHEN IS_SRVROLEMEMBER(N'sysadmin', SUSER_SNAME(d.owner_sid)) = 1
+                AND SUSER_SNAME(d.owner_sid) IS NOT NULL THEN 1
+           WHEN owner_login.type = 'S' THEN IS_SRVROLEMEMBER(N'sysadmin', owner_login.name)
+           ELSE NULL  -- A domain lookup can return a false negative for Windows accounts.
       END AS owner_is_sysadmin
 FROM sys.databases AS d
+LEFT JOIN sys.server_principals AS owner_login ON owner_login.sid = d.owner_sid
 WHERE d.database_id = DB_ID()
 OPTION (MAXDOP 1);
 

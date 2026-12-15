@@ -1,5 +1,7 @@
 # Missing Index Query Reference
 
+For XML queries with ODBC `sqlcmd`, use `sqlcmd -I` to enable `QUOTED_IDENTIFIER`.
+
 ### PlatformDetection
 
 ```sql

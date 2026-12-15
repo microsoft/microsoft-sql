@@ -20,11 +20,10 @@ in `image-and-registry.md`. The readiness loop lives in `wait-until-ready.md`.
 Reuse a matching container and its published port. If another engine owns the name, choose a new name and run both side by side. For an engine transition, migrate the application schema and data to the new database, verify the rows and application connection, then switch the connection string.
 
 ```bash
-# Run in Bash with the password exported for this container.
-(
-set -eu
-: "${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}"
-export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
+# Run in Bash or zsh. Set HOST_PORT explicitly if Python 3 is unavailable.
+export MSYS_NO_PATHCONV=1
+: "${MSSQL_SA_PASSWORD:?Set the existing administrator password or a new development secret}"
+export MSSQL_SA_PASSWORD SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
 name=${CONTAINER_NAME:-sqldb}
 image=mcr.microsoft.com/mssql/azure-sql-db-server
 if current=$(docker container inspect --format '{{.Config.Image}}' "$name" 2>/dev/null); then
@@ -32,27 +31,48 @@ if current=$(docker container inspect --format '{{.Config.Image}}' "$name" 2>/de
     "$image"|"$image":*|"$image"@*) ;;
     *) echo "Container $name uses $current. Choose a new CONTAINER_NAME." >&2; exit 1 ;;
   esac
-  docker start "$name" >/dev/null
+  docker start "$name" >/dev/null || exit 1
 else
+  port=${HOST_PORT:-}
+  if [ -z "$port" ]; then
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])') || exit 1
+  fi
   docker run -d --name "$name" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
-    -p 127.0.0.1::1433 "$image:latest" >/dev/null
+    -p "127.0.0.1:${port}:1433" "${image}:latest" >/dev/null || exit 1
 fi
-endpoint=$(docker port "$name" 1433/tcp)
+endpoint=$(docker port "$name" 1433/tcp) || exit 1
 case "$endpoint" in
   127.0.0.1:*) ;;
-  *) echo "Inspect the existing port mapping for $name before connecting: $endpoint" >&2; exit 1 ;;
+  *) echo "Check the port mapping for $name before connecting." >&2; exit 1 ;;
 esac
+HOST_PORT=${endpoint#127.0.0.1:}
+case "$HOST_PORT" in ''|*[!0-9]*) echo "Expected one loopback port." >&2; exit 1 ;; esac
+export HOST_PORT
+echo "export HOST_PORT=$HOST_PORT"
+failures=0
+ready=false
 for ((attempt=1; attempt<=60; attempt++)); do
-  if docker exec -e SQLCMDPASSWORD "$name" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 \
-    -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"; then
-    echo "ready on localhost,${endpoint##*:}"
-    exit 0
+  if [ "$(docker inspect --format '{{.State.Running}}' "$name")" != true ]; then
+    echo "Container $name stopped. Check its logs." >&2
+    exit 1
   fi
+  if last_error=$(docker exec -e SQLCMDPASSWORD "$name" /opt/mssql-tools18/bin/sqlcmd \
+      -S localhost -U sa -d master -C -b -l 2 -t 10 \
+      -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" 2>&1); then
+    ready=true
+    break
+  fi
+  case "$last_error" in
+    *"Login failed"*) failures=$((failures+1)); if [ "$failures" -ge 5 ]; then break; fi ;;
+    *) failures=0 ;;
+  esac
   sleep 2
 done
-echo "Readiness timed out. Inspect docker logs for $name and check the existing credentials." >&2
-exit 1
-)
+if [ "$ready" != true ]; then
+  printf '%s\n' "$last_error" >&2
+  exit 1
+fi
+echo "ready on localhost,$HOST_PORT"
 ```
 
 The engine always listens on `1433` inside the container; only the host port
@@ -70,8 +90,7 @@ emulation: that is only worth it for a feature the ARM64 image does not have yet
 
 ## Free-port selection
 
-`1433` is often already taken. The `while lsof ...` loop walks upward (1434,
-1435, ...) until it finds a free port and stores it in `HOST_PORT`. Use
+Choose `HOST_PORT` before the first run or let Python 3 select a free port. A new container keeps that mapping. For an older dynamic mapping, read the printed port again on every restart. Use
 `localhost,$HOST_PORT` in client connections.
 
 ## Resources
@@ -130,7 +149,7 @@ the database and seed it:
 ```bash
 docker compose exec sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
   -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
-docker compose exec -T sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
+docker compose exec -T sqldb /opt/mssql-tools18/bin/sqlcmd -I -S localhost -U sa -C -b \
   -d appdb -i /path/in/container/seed.sql
 ```
 

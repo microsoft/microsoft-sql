@@ -207,18 +207,18 @@ running at that instant: when it returns no rows, run Step 6b before concluding 
 #### Step 6b: The Same Check on Stored Plans (Query Store)
 
 > Execute with the SQL query tool when Query Store is on. Applies the Step 6 checks to the stored plans
-of the top physical-read statements, so the offender is found even when it is not running now.
+of up to five plans with the most physical reads. Report this limit when describing coverage.
 
 > **Query:** See [references/queries.md#step-6b-the-same-check-on-stored-plans-query-store](references/queries.md#step-6b-the-same-check-on-stored-plans-query-store)
 
-**Interpret:** `has_table_scan = 1` = full heap scan. `has_clustered_index_scan = 1` = full CI scan. `has_index_scan = 1` = a whole nonclustered index is read. `has_plan_affecting_convert = 1` = a conversion applied to a column kept the optimizer from seeking; `convert_expression` shows it (`CONVERT_IMPLICIT` = the parameter's or literal's type differs from the column's; `CONVERT`/`CAST` = the predicate wraps the column). Any of these with high physical reads = primary optimization targets.
+**Interpret:** The scan flags identify scan operators. Check rows read and predicates to confirm their impact. `has_seek_plan_warning = 1` means `convert_issue` is `Seek Plan`. Match `convert_expression` to the predicate and index before recommending a rewrite. A cardinality estimate warning alone does not establish a lost seek.
 
 | Pattern | Recommendation |
 |---------|----------------|
 | Table scan on large table | Create clustered index or nonclustered index on filter/join columns |
 | Clustered index scan | Add covering nonclustered index with INCLUDE columns |
 | Scan with low selectivity predicate | Functions on columns or implicit conversions prevent seeks |
-| `has_index_scan` with `has_plan_affecting_convert` | An index on the filtered column exists but is scanned whole because the column is converted. `CONVERT_IMPLICIT` in `convert_expression`: the parameter's type differs from the column's (for example `nvarchar` against `varchar`) — fix the parameter or column type. An explicit `CONVERT`/`CAST`: rewrite the predicate so the column stands bare. Another index does not help |
+| `has_index_scan` with `has_seek_plan_warning` | Check that the conversion affects the scanned key. For `CONVERT_IMPLICIT`, align parameter and column types. For an explicit cast on the column, consider rewriting the predicate. Verify the resulting plan and physical reads. |
 | No anti-patterns detected in Step 6 and Step 6b | Data IO may be legitimate — focus on buffer pool and storage tier |
 
 ---

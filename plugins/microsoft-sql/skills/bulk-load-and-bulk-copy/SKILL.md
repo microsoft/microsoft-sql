@@ -32,7 +32,7 @@ The message names `OPENROWSET` even for a `BULK INSERT`, which is built on the s
 path that was never created produces the identical message, so this is a platform rule evaluated
 before the file is opened, not a failed open. Learn's platform table agrees: on Azure SQL Database
 the only data source is Azure Storage, authenticated by Microsoft Entra ID, a SAS token or a managed
-identity. `*` wildcards in the path and `FORMAT = 'PARQUET'` are not supported there either.
+identity. `BULK INSERT` does not support wildcard paths or Parquet here. For those reads, consider `OPENROWSET` with an external data source in [Azure SQL Database data virtualization (preview)](https://learn.microsoft.com/azure/azure-sql/database/data-virtualization-overview).
 
 Only the bulk permission is checked earlier: a caller without `ADMINISTER DATABASE BULK OPERATIONS`
 gets `Msg 4834` for every form, a local path included, and meets Msg 12713 once it is granted.

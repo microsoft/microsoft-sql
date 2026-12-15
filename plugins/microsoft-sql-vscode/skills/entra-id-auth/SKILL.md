@@ -17,7 +17,7 @@ keyword, and every failure about **who the caller is**. Route the rest.
 
 | Question | Skill |
 |---|---|
-| Retry, encryption, pooling, and whether the container has Entra ID configured at all | `connect-to-azure-sql` |
+| Driver selection, encryption, connection verification and bounded retries | `connect-to-azure-sql` |
 | Drivers and per-language syntax | `connect-from-dotnet`, `connect-from-python`, `connect-from-typescript-and-node` |
 | The server, the database, the firewall rule | `provision-azure-sql-db` |
 | Transport, pre-login, certificates, timeouts, the `40xxx` gateway family | `connectivity-troubleshoot` |
@@ -210,13 +210,14 @@ Open [references/driver-auth-keywords.md](references/driver-auth-keywords.md) be
 these values, because each list there is the driver's complete accepted set and a value outside it
 is not a value. A driver that names its own set, such as `sqlcmd`, is faster to ask than to recall.
 
-**`Microsoft.Data.SqlClient` 7.0 needs the `Microsoft.Data.SqlClient.Extensions.Azure` package**, or
+**`Microsoft.Data.SqlClient` 7.0 and later need the `Microsoft.Data.SqlClient.Extensions.Azure` package**, or
 every `Active Directory *` mode fails at run time; connection strings do not change. `Active
 Directory Password` is deprecated across the drivers and `[Obsolete]` in 7.0, because it rests on
 the resource owner password credentials grant.
 
 ```bash
-dotnet add package Microsoft.Data.SqlClient.Extensions.Azure
+# Example for SqlClient 7.1.2. Substitute the exact resolved driver version.
+dotnet add package Microsoft.Data.SqlClient.Extensions.Azure --version 7.1.2
 ```
 
 ## System-assigned or user-assigned

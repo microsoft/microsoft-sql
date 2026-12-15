@@ -126,10 +126,10 @@ the optimizer expected one row), so `MinGrantKB` does not filter spills out.
 
 ### Step 7: Historical Top Memory Grant Consumers (Query Store)
 Load and execute the Step 7 queries (two versions: by query hash for pattern analysis, by
-query ID/plan ID for drill-down). Requires Query Store enabled — skip if not available.
+query ID/plan ID for drill-down). Requires Query Store and SQL Server 2017+ or Azure SQL. Skip both queries otherwise.
 Query Store is per database and survives restarts and plan cache eviction: use it to attribute
 grants to this database's procedures. Its memory columns hold the grant, not the memory used
-(see Gotchas); `avg_tempdb_mb` on a statement that has a grant is the trace of a spill.
+(see Gotchas); `avg_tempdb_mb` on a statement that has a grant may reflect a spill or temporary object writes. Confirm with Step 6 or an actual plan.
 
 ## Gotchas
 
@@ -139,7 +139,7 @@ grants to this database's procedures. Its memory columns hold the grant, not the
 - **Buffer pool dominance:** `MEMORYCLERK_SQLBUFFERPOOL` being the largest clerk is **normal**. Only flag when paired with low available memory, high `PAGEIOLATCH_*` waits, or low PLE.
 - **Query Store memory units and meaning:** `avg_query_max_used_memory` is in 8KB pages — multiply by 8/1024 for MB. Despite its name it is the memory **grant**, not what the query used; Query Store does not record use. Compare `max_used_grant_mb` in Step 6 or the live Step 3.
 - **A held grant is not a wait for memory:** a blocked request (`wait_type` `LCK_M_*`) keeps its grant and shows as suspended in Step 3. Only `grant_time IS NULL`, a `RESOURCE_SEMAPHORE` wait or `waiter_count > 0` mean a query waits for memory.
-- **Memory grant feedback and compatibility level:** at database compatibility level 140+ (batch mode) and 150+ (row mode) the engine corrects a repeated over- or under-grant on later executions, and at 150+ a table variable is compiled with its real row count instead of one row. For a grant problem that repeats on every run, check `compatibility_level` in `sys.databases` first: below those levels the correction is off, and raising the level is the first fix to weigh. In Step 6, `max_grant_mb` keeps the first, uncorrected grant — compare `last_grant_mb`.
+- **Memory grant feedback and compatibility level:** on SQL Server, check for Enterprise features (`SERVERPROPERTY('EngineEdition') = 3`) before relying on feedback. Check database scoped settings too. On supported editions, at database compatibility level 140+ (batch mode) and 150+ (row mode) the engine corrects a repeated over- or under-grant on later executions, and at 150+ a table variable is compiled with its real row count instead of one row. For a grant problem that repeats on every run, check `compatibility_level` in `sys.databases` first: below those levels the correction is off, and test plan changes before considering a higher level. In Step 6, `max_grant_mb` keeps the first, uncorrected grant — compare `last_grant_mb`.
 
 ## Report
 

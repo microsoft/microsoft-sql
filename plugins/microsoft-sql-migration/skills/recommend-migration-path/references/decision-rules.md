@@ -14,7 +14,7 @@ Apply Steps **A → D** in order. Steps map to the two engine phases:
 - **Phase A — Eligibility filter:** Step A only. Classify every target as `eligible`, `eligible_with_remediation`, `unsupported`, or `unknown_requires_assessment`.
 - **Phase B — Ranking and plan:** Steps B → D. Rank only surviving targets, then choose method, tier, blockers, cost, and assessment.
 
-Regression contract: these rules are a **prompt policy under regression test**. Replaying the same inputs through the rules mirror in `tests/` gives the same result, and 116 golden scenarios enforce it on every commit. The mirror is not what runs in a session: an agent reads these rules and applies them. Treat the contract as a tested policy, not as a guarantee that two runs produce identical wording. Every recommendation must carry its evaluation timestamp (`evaluatedAt`) and, when available, the source commit SHA (`sourceCommit`).
+An agent applies these rules as a policy. Every recommendation must carry its evaluation timestamp (`evaluatedAt`) and, when available, the source commit SHA (`sourceCommit`).
 Source of truth: `knowledge-base.md` (sql-migration-advisor), verified November 2026.
 
 Three layers, never mixed:
@@ -81,12 +81,7 @@ eligibility table the engine just produced. The full set of invariants, and the 
 - If no target survives with a viable method, do **not** invent one: return a **provisional shortlist**
   with `recommendationStatus: provisional`, the reason each candidate was excluded, and the assessment to
   run next.
-- Worked case: SQL Server **2025** source, MI Link blocked (ports or prerequisites) and Azure SQL Database
-incompatible ⇒ standalone LRS is **not** a legal fallback (it supports 2008–2022 only), but that removes
-**the method, not the target**. **Azure DMS (online)** is documented to Azure SQL MI from SQL Server 2008
-onwards, so the answer is **Azure SQL Managed Instance via Azure DMS (online)** when its gates pass —
-falling to **SQL Server on Azure VM** or a provisional shortlist only when no MI method survives. Never
-"Azure SQL MI via LRS", and never leave the MI family while another MI method is viable.
+- Worked case: with a SQL Server **2025** source, MI Link blocked and Azure SQL Database incompatible, keep Azure SQL Managed Instance in the shortlist. Evaluate standalone LRS (check the target update policy, backup chain and 30-day window) and online Azure DMS against their own gates. Select the viable method that fits the required downtime.
 
 ### A1. Candidate target eligibility states
 
@@ -196,13 +191,13 @@ Use this order to produce the target shortlist; it prevents masked branches.
 
 | Source | MI Link | LRS | DMS | Native backup/restore | Txn replication | BACPAC/bcp/ADF |
 |---|---|---|---|---|---|---|
-| On-prem / Azure VM | ✅ 2016+ + 5022 + 11000–11999 + networking | ✅ 2008–2022 | ✅ | ✅ direct `BACKUP TO URL` (2012 SP1 CU2+) | ✅ 2016+ | ✅ |
+| On-prem / Azure VM | ✅ 2016+ + 5022 + 11000–11999 + networking | ✅ 2008+ | ✅ | ✅ direct `BACKUP TO URL` (2012 SP1 CU2+) | ✅ 2016+ | ✅ |
 | AWS EC2 | ✅ if sysadmin + AG + 5022 + 11000–11999 + networking | ✅ via Blob upload | ✅ | ✅ via Blob upload | ✅ if sysadmin | ✅ |
 | **AWS RDS for SQL Server** | ❌ no sysadmin / no AG endpoints | ✅ via S3→Blob upload | ✅ offline to Azure SQL DB / MI / VM; ✅ online only to MI / VM (not Azure SQL DB) | ⚠️ indirect (S3→Blob→restore) | ❌ not practical — requires sysadmin/distributor rights the platform does not grant | ✅ |
 | GCP Compute Engine | ✅ if sysadmin + AG + 5022 + 11000–11999 + networking | ✅ via Blob upload | ✅ | ✅ via Blob upload | ✅ if sysadmin | ✅ |
 | **GCP Cloud SQL for SQL Server** | ❌ no sysadmin / no AG endpoints | ✅ via export→Blob | ✅ | ⚠️ indirect | ❌ not practical — requires sysadmin/distributor rights the platform does not grant | ✅ |
 
-MI Link prerequisites: SQL Server 2016+, Enterprise / Standard / Developer edition, a host OS supported by that SQL Server version (Windows Server 2012 or later throughout, Linux from SQL Server 2017 onwards, SQL Server 2016 being Windows Server only), sysadmin on source, distributed availability groups, ability to create AG endpoints, VNet connectivity, and documented MI Link ports. Required ports are: MI subnet NSG inbound **5022** and **11000–11999** from the SQL Server IP; MI subnet NSG outbound **5022** to the SQL Server IP (Microsoft's table states MI NSG allows 5022 + 11000–11999 both directions); SQL Server host OS/corporate firewall inbound **5022** from the MI subnet /24; SQL Server host OS/corporate firewall outbound **5022** and **11000–11999** to the MI subnet. Ports **11000–11999** carry the MI-side distributed-AG HADR data-replication channel; the MI-side HadrPort is dynamically assigned in that range and visible in `sys.dm_hadr_fabric_config_parameters`. MI-side ports cannot be customized; the SQL Server-side endpoint port can. If **5022** or **11000–11999** cannot be opened in the required directions, set MI Link `unsupported`. The fallback is **LRS only when LRS itself qualifies**: source SQL Server 2008–2022, all LRS prerequisites met, and the migration able to complete inside the 30-day maximum window. For a SQL Server 2025 source, or a window that cannot be met, evaluate another supported method or target, or return a provisional shortlist — never fall through to LRS unconditionally. This gate is always required, independent of tier, update policy, VPN, ExpressRoute, or peering. Therefore MI Link is impossible from AWS RDS for SQL Server and GCP Cloud SQL for SQL Server. The rules behind this matrix are **`MI-LINK-SOURCE`**, **`MI-LINK-VERSION`**, **`MI-LINK-HOST`** and **`MI-LINK-PORTS`** for the first column, and **`REPL-PUBLISHER`** for the transactional-replication column.
+MI Link prerequisites: SQL Server 2016+, Enterprise / Standard / Developer edition, a host OS supported by that SQL Server version (Windows Server 2012 or later throughout, Linux from SQL Server 2017 onwards, SQL Server 2016 being Windows Server only), sysadmin on source, distributed availability groups, ability to create AG endpoints, VNet connectivity, and documented MI Link ports. Required ports are: MI subnet NSG inbound **5022** and **11000–11999** from the SQL Server IP; MI subnet NSG outbound **5022** to the SQL Server IP (Microsoft's table states MI NSG allows 5022 + 11000–11999 both directions); SQL Server host OS/corporate firewall inbound **5022** from the MI subnet /24; SQL Server host OS/corporate firewall outbound **5022** and **11000–11999** to the MI subnet. Ports **11000–11999** carry the MI-side distributed-AG HADR data-replication channel; the MI-side HadrPort is dynamically assigned in that range and visible in `sys.dm_hadr_fabric_config_parameters`. MI-side ports cannot be customized; the SQL Server-side endpoint port can. If **5022** or **11000–11999** cannot be opened in the required directions, set MI Link `unsupported`. The fallback is **LRS only when LRS itself qualifies**: source SQL Server 2008+, all LRS prerequisites met, and the migration able to complete inside the 30-day maximum window. For a SQL Server 2025 source, or a window that cannot be met, evaluate another supported method or target, or return a provisional shortlist — never fall through to LRS unconditionally. This gate is always required, independent of tier, update policy, VPN, ExpressRoute, or peering. Therefore MI Link is impossible from AWS RDS for SQL Server and GCP Cloud SQL for SQL Server. The rules behind this matrix are **`MI-LINK-SOURCE`**, **`MI-LINK-VERSION`**, **`MI-LINK-HOST`** and **`MI-LINK-PORTS`** for the first column, and **`REPL-PUBLISHER`** for the transactional-replication column.
 
 ---
 
@@ -245,7 +240,7 @@ If a tier-driving input is missing, emit `unknown_requires_assessment` for tier 
 
 | Inputs | Tier result |
 | --- | --- |
-| Low-latency storage required, high IOPS, a measured log rate above what the selected Next-gen General Purpose configuration sustains, heavy tempdb, in-memory OLTP, read-scale secondary, highest HA/resilience, or SLA/latency target cannot tolerate remote storage | **MI Business Critical** |
+| Low-latency storage required, high IOPS, a measured log rate exceeding the planned Next-gen General Purpose capacity but within the planned Business Critical limits, heavy tempdb, in-memory OLTP, read-scale secondary, highest HA/resilience, or SLA/latency target cannot tolerate remote storage | **MI Business Critical** |
 | 101–500 databases on a single instance, up to 128 vCores, up to 32 TB, or configurable IOPS/memory required — and Business Critical-only features and its latency floor are not required | **MI Next-gen General Purpose** *(GA, zone redundancy included where the target region supports it)* |
 | Moderate latency/IO, general enterprise workload, cost-sensitive, no read-scale secondary, no high log throughput requirement | **MI General Purpose** |
 | More than 500 databases on one instance | Next-gen General Purpose is still capped at 500 — plan **multiple instances** |
@@ -256,11 +251,11 @@ Azure Elastic SAN supports it, so when resilience is what selects the tier, chec
 counting it, and ask when the region or its support is not known. Preview acceptance does not apply to it;
 it still applies to unrelated preview capabilities such as cross-instance Service Broker.
 
-**Log rate is measured, not described.** Next-gen General Purpose sustains up to **6 MiB/s of log per vCore**,
-capped at **220 MiB/s per instance**, so its ceiling depends on the vCore count. Compare the measured log
-generation rate with the configuration being sized before choosing Business Critical, and weigh storage per
-vCore, latency, HA and read-scale needs: a qualitative "high log throughput" answer does not select Business
-Critical on its own.
+**Compare measured log throughput against both configurations.** Next-gen General Purpose supports up to
+**6 MiB/s per vCore** capped at **220 MiB/s per instance**. Business Critical supports up to **16 MiB/s per
+vCore** capped at **160 MiB/s** on standard-series or **192 MiB/s** on premium-series hardware.
+Check the per-database limits too. Above 220 MiB/s, split the workload or evaluate SQL Server on an Azure VM.
+Also weigh latency, storage per vCore, HA and read-scale requirements.
 
 #### Azure SQL Database service tier/model
 **`SQLDB-TIER`**; the size ceilings below are **`HYPERSCALE-CEILING`.**
@@ -361,7 +356,7 @@ only one database is moving.
 | Downtime wanted | Method | Gate |
 | --- | --- | --- |
 | Near-zero / online | **MI Link** | **`MI-LINK-VERSION`**, **`MI-LINK-HOST`**, **`MI-LINK-SOURCE`**, **`MI-LINK-PORTS`.** SQL Server 2016+, **Enterprise / Standard / Developer edition**, and a host OS supported by that SQL Server version: **Windows Server 2012 or later** on every supported version, plus **Linux from SQL Server 2017** onwards (SQL Server 2016 is Windows Server only). Also sysadmin, distributed AG, AG endpoint creation, required 5022 + 11000–11999 ports, VNet connectivity; not possible from AWS RDS/GCP Cloud SQL. Unknown OS or edition makes the method `unknown_requires_assessment`; an unsupported edition, a Windows client OS or Windows Server below 2012, or a Linux host below SQL Server 2017, eliminates **MI Link only**, never the MI target. When the migration is driven from the **Azure Arc portal**, that path is documented as Windows Server only, so a Linux host keeps MI Link but loses the Arc-portal orchestration |
-| Online migration / planned cutover | **Log Replay Service (LRS)** standalone | **`LRS-VERSION`**, **`LRS-WINDOW`.** SQL Server 2008–2022 (**not 2025 on this control plane**; the Arc-orchestrated path lists 2025 and is a separate entry. Microsoft's own pages disagree here: the LRS-versus-MI-Link comparison page says "2008 and later" with no ceiling, while the standalone migration page states 2008 to 2022. This rule keeps the narrower boundary on purpose, so the failure mode is a route wrongly excluded rather than one wrongly promised; both pages are watched in `claims-registry.json`); sources include SQL on VMs, AWS EC2, AWS RDS, GCP Compute Engine, GCP Cloud SQL; public endpoint/storage access; **the initial restore and log replay must complete inside the 30-day maximum window**; target is `unavailable` (RESTORING/NORECOVERY) during sync |
+| Online migration / planned cutover | **Log Replay Service (LRS)** standalone | **`LRS-VERSION`**, **`LRS-WINDOW`.** SQL Server 2008 and later, including 2025 (verify target update policy compatibility); sources include SQL on VMs, AWS EC2, AWS RDS, GCP Compute Engine, GCP Cloud SQL; public endpoint/storage access; **the initial restore and log replay must complete inside the 30-day maximum window**; target is `unavailable` (RESTORING/NORECOVERY) during sync |
 | Offline / simplest | **Native backup/restore (.bak)** | **`BACKUP-BLOB-PATH`**, **`SOURCE-PERMISSIONS`.** SQL Server 2008+; install TDE cert in destination `master` first; master/msdb not restorable. The SSMS 22 Migration Component requires `sysadmin` on the source: `LIMITED_RIGHTS` refuses that tooling path and an unstated `source_permissions` holds it at `unknown_requires_assessment` |
 | Online subset | **Transactional replication** | **`REPL-PUBLISHER`.** Publisher floor as for any SQL Server target; replicated tables need a primary key. Use when a subset of articles moves and the rest stays |
 | Smaller / schema-compatible | **BACPAC / SqlPackage** | Test the export and import at full size; not for large or dependency-heavy workloads |
@@ -372,13 +367,13 @@ only one database is moving.
 **MI Link multiple-database mode (GA).** One link replicates the databases of an availability group, or standalone databases that SSMS places in a new single-node group. It needs SQL Server **2022 CU28+** or **2025 CU11+**, **Enterprise or Developer**, on Windows or Linux, every replica on that build with the mode enabled, and SSMS **22.12.1+** for the wizard. Offer it without preview consent when several databases move together and the source meets those floors; otherwise use single-database mode, whose gates above are unchanged. One-way replication and cutover need a managed-instance update policy that matches or is newer than the source version; failback with role reversal needs the policy that matches it. Only the SSMS wizard's automatic certificate setup across a multi-node group is a preview feature. The mode changes the number of links, not the capacity (`MI-LINK-CAPACITY`).
 
 LRS and Arc version paths:
-- **Standalone LRS** (PowerShell/CLI/API): SQL Server **2008–2022**. SQL Server **2012 SP1 CU2+** can `BACKUP TO URL` directly to Blob (page blob to 1 TB on 2012/2014, block blob + SAS to 12.8 TB on 2016+); older builds back up locally, then upload.
+- **Standalone LRS** (PowerShell/CLI/API): SQL Server **2008+**. SQL Server **2012 SP1 CU2+** can `BACKUP TO URL` directly to Blob (page blob to 1 TB on 2012/2014, block blob + SAS to 12.8 TB on 2016+); older builds back up locally, then upload.
 - **Arc-enabled SQL Server overall migration experience:** SQL Server **2014+**.
 - **Arc → Azure SQL MI via MI Link:** SQL Server **2016+**, and this path is documented as **Windows Server only**, unlike MI Link configured outside the Arc portal.
-- **Arc → Azure SQL MI via LRS:** Microsoft documents a method-table floor of SQL Server **2012+** and Windows Server **2012+**, but this contradictsthe same page's **2014+** overall Arc experience floor. Conservative engine rule: require Arc experience floor **2014+** for Arc-orchestrated LRS; standalone LRS outside Arc remains **2008–2022**. Note that the LRS-specific pages also list SQL Server 2012 among supported sources — that is consistent with the standalone **2008–2022** range and is *not* evidence of a 2012 floor for the Arc experience.
+- **Arc → Azure SQL MI via LRS:** Microsoft documents a method-table floor of SQL Server **2012+** and Windows Server **2012+**, but this contradicts the same page's **2014+** overall Arc experience floor. Conservative engine rule: require Arc experience floor **2014+** for Arc-orchestrated LRS; standalone LRS outside Arc remains **2008+**. Note that the LRS-specific pages also list SQL Server 2012 among supported sources — that is consistent with the standalone **2008+** range and is *not* evidence of a 2012 floor for the Arc experience.
 - **Arc → SQL Server on Azure VM:** SQL Server **2014+**.
 
-**The Arc LRS route is documented here and cannot be handed off.** The prerequisite planner carries one Log Replay Service path, `P09`, with the standalone 2008-2022 floor and no Arc control-plane variant, so a recommendation naming Arc plus LRS arrives as standalone LRS and is refused on a floor that does not govern it. Until that variant exists with its own floor, extension and batch facts, do not emit `controlPlane = azure-arc` with LRS: recommend standalone LRS and name Arc as the orchestration the customer may add, or select another method.
+**Arc orchestration requires a separate assessment.** The prerequisite planner maps `P09` to standalone LRS. Do not hand off `controlPlane = azure-arc` with LRS. Recommend standalone LRS and explain the additional Arc requirements, or select another method.
 
 MI migration capacity gates (**`MI-LINK-CAPACITY`**; the Arc wizard row is **`ARC-WIZARD-BATCH`**):
 | Method/control plane | Capacity rule |
@@ -473,7 +468,7 @@ Rules:
 | --- | --- |
 | **TDE encrypted DB** | Install the server-level TDE certificate in the destination `master` before native restore; restore fails unless the certificate is present first. |
 | **Windows logins** | DMS may skip them unless enabled; grant MI read to Entra ID where needed; script/recreate logins and users. |
-| **MI Link ports** | Open required **5022** and **11000–11999** directions: MI NSG inbound 5022 + 11000–11999 from SQL Server IP; MI NSG outbound 5022 to SQL Server IP; SQL Server host/corporate firewall inbound 5022 from MI subnet /24; SQL Server host/corporate firewall outbound 5022 + 11000–11999 to MI subnet. If either port set cannot be opened, MI Link is `unsupported`. Choose LRS **only when LRS itself qualifies**: source SQL Server 2008–2022, storage and public-endpoint access available, and the migration able to finish inside the 30-day maximum window. Otherwise evaluate another supported method or target, or return a provisional shortlist. |
+| **MI Link ports** | Open required **5022** and **11000–11999** directions: MI NSG inbound 5022 + 11000–11999 from SQL Server IP; MI NSG outbound 5022 to SQL Server IP; SQL Server host/corporate firewall inbound 5022 from MI subnet /24; SQL Server host/corporate firewall outbound 5022 + 11000–11999 to MI subnet. If either port set cannot be opened, MI Link is `unsupported`. Choose LRS **only when LRS itself qualifies**: source SQL Server 2008+, storage and public-endpoint access available, and the migration able to finish inside the 30-day maximum window. Otherwise evaluate another supported method or target, or return a provisional shortlist. |
 | **Retained server name / DNS redirect to MI** | When the migration keeps the source server name and repoints DNS at Managed Instance, inventory clients that rely on TLS hostname validation or set `HostNameInCertificate`, and test them against the target MI certificate **before** the DNS cutover. Update client settings for the target certificate behaviour. Unknown client inventory ⇒ `unknown_requires_assessment` for the cutover, not a silent pass. |
 | **MI managed DTC ports** | For SQL↔SQL DTC on MI, validate port 135 **both inbound and outbound**, port range 14000–15000 inbound, and 49152–65535 outbound, in both the SQL managed instance subnet NSG and any firewall in the external environment. Opening 135 inbound only is a common mistake: MI-initiated calls to the external participant's RPC endpoint mapper then fail after cutover. |
 | Other methods' network | DMS/LRS/replication need outbound **443** to Blob, **1433** (+ **1434/UDP** for named instances where applicable). |
@@ -602,7 +597,7 @@ The normative wording stays in the sections above. This index is the address boo
 | `FABRIC-ASSISTANT` | hard method gate | `fabric_constraints` | Assistant `unknown_requires_assessment`; the GA target survives | A3, B3 |
 | `HYPERSCALE-CEILING` | hard target gate | `size` | Tier `unknown_requires_assessment`. Past the 128 TB single-database ceiling, both PaaS families are **refused** and the workload must be sharded or moved to a VM | B2 |
 | `SOURCE-PERMISSIONS` | hard method gate | `source_permissions` | Method `unknown_requires_assessment`; limited rights **refuse** the method | A0, B3 |
-| `MI-TIER` | tier rule | `performance`, `size`, `database_count` | Tier `unknown_requires_assessment`, never General Purpose by default; Next-gen GP zone redundancy counts only where the target region supports it | B2 |
+| `MI-TIER` | tier rule | `performance`, `size`, `database_count`, `target_region` | Tier `unknown_requires_assessment`, never General Purpose by default; Next-gen GP zone redundancy counts only where the target region supports it | B2 |
 | `SQLDB-TIER` | tier rule | `performance`, `size`, `tenant_count` | Tier `unknown_requires_assessment` | B2 |
 | `DOWNTIME-CLASS` | consistency rule | `downtime` | `businessCutoverDowntime` `unknown_requires_assessment` | C1, C4 |
 | `RANK-ORDER` | ranking | all surviving candidates | Provisional shortlist at step 10 | B1 |

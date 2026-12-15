@@ -1,6 +1,6 @@
 # Microsoft SQL for Fabric Database Hub
 
-`microsoft-sql-fdh` · Version 1.0.0
+`microsoft-sql-fdh` · Version 1.1.0
 
 Explore database inventory, performance, and security posture across Fabric Database Hub using read-only, Microsoft Entra-authenticated APIs for Azure SQL, Arc-enabled SQL Server, Azure Database for PostgreSQL, Azure Cosmos DB, and Fabric SQL.
 

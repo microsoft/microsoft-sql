@@ -10,6 +10,7 @@
 | --- | --- |
 | Method path | `<selectedMethodPath.id>` — `<selectedMethodPath.title>` |
 | Target family | `<selectedMethodPath.targetVariant>` |
+| Guidance | December 2026 release |
 | Platform overlays | `<one row per appliedOverlays[] entry: id — title (role): why, or "none">` |
 
 Render one overlay row per entry in `appliedOverlays[]`. An AVS-hosted SQL Server carries `P27`

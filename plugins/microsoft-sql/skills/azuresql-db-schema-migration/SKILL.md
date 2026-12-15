@@ -68,13 +68,35 @@ READY_TIMEOUT_SECONDS=$((10#$READY_TIMEOUT_SECONDS))
 READY_MAX_ATTEMPTS=$((10#$READY_MAX_ATTEMPTS))
 PROVISION_TIMEOUT_SECONDS=$((10#$PROVISION_TIMEOUT_SECONDS))
 
-# Pick a free host port.
-: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD to a unique password before running this recipe}"; export MSSQL_SA_PASSWORD
-HOST_PORT=1433; while lsof -nP -iTCP:"$HOST_PORT" -sTCP:LISTEN >/dev/null 2>&1; do HOST_PORT=$((HOST_PORT+1)); done
+# Run in Bash or zsh. Set HOST_PORT explicitly if Python 3 is unavailable.
+export MSYS_NO_PATHCONV=1
+: "${MSSQL_SA_PASSWORD:?Set the existing administrator password or a new development secret}"
+export MSSQL_SA_PASSWORD SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
+name=${CONTAINER_NAME:-sqldb}
+image=mcr.microsoft.com/mssql/azure-sql-db-server
+if current=$(docker container inspect --format '{{.Config.Image}}' "$name" 2>/dev/null); then
+  case "$current" in
+    "$image"|"$image":*|"$image"@*) ;;
+    *) echo "Container $name uses $current. Choose a new CONTAINER_NAME." >&2; exit 1 ;;
+  esac
+  docker start "$name" >/dev/null || exit 1
+else
+  port=${HOST_PORT:-}
+  if [ -z "$port" ]; then
+    port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])') || exit 1
+  fi
+  docker run -d --name "$name" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
+    -p "127.0.0.1:${port}:1433" "${image}:latest" >/dev/null || exit 1
+fi
+endpoint=$(docker port "$name" 1433/tcp) || exit 1
+case "$endpoint" in
+  127.0.0.1:*) ;;
+  *) echo "Check the port mapping for $name before connecting." >&2; exit 1 ;;
+esac
+HOST_PORT=${endpoint#127.0.0.1:}
+case "$HOST_PORT" in ''|*[!0-9]*) echo "Expected one loopback port." >&2; exit 1 ;; esac
 export HOST_PORT
-docker rm -f sqldb 2>/dev/null
-docker run -d --name sqldb -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
-  -p "127.0.0.1:$HOST_PORT:1433" mcr.microsoft.com/mssql/azure-sql-db-server:latest
+echo "export HOST_PORT=$HOST_PORT"
 # Readiness has a wall-clock deadline as well as a finite attempt count.
 deadline=$((SECONDS + READY_TIMEOUT_SECONDS)); attempt=0; ready=0
 while [ "$attempt" -lt "$READY_MAX_ATTEMPTS" ]; do
@@ -82,7 +104,7 @@ while [ "$attempt" -lt "$READY_MAX_ATTEMPTS" ]; do
   [ "$remaining" -gt 0 ] || break
   attempt=$((attempt+1)); probe_seconds=5
   [ "$remaining" -ge "$probe_seconds" ] || probe_seconds=$remaining
-  if "$TIMEOUT_BIN" --kill-after=1 "$probe_seconds" docker exec sqldb sh -c \
+  if "$TIMEOUT_BIN" --kill-after=1 "$probe_seconds" docker exec "$name" sh -c \
     'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd "$@"' sh \
     -S localhost -U sa -d master -C -b -l 2 -t 5 -Q "SELECT 1;" >/dev/null 2>&1; then
     ready=1; break
@@ -95,7 +117,7 @@ done
 [ "$ready" -eq 1 ] || { echo "READINESS_FAILED after $attempt attempts" >&2; exit 70; }
 
 # A provisioning error is not retried as startup delay. Password stays in the guest environment.
-"$TIMEOUT_BIN" --kill-after=1 "$PROVISION_TIMEOUT_SECONDS" docker exec sqldb sh -c \
+"$TIMEOUT_BIN" --kill-after=1 "$PROVISION_TIMEOUT_SECONDS" docker exec "$name" sh -c \
   'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd "$@"' sh \
   -S localhost -U sa -d master -C -b -l 2 -t "$PROVISION_TIMEOUT_SECONDS" \
   -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" || { echo "PROVISIONING_FAILED" >&2; exit 71; }
@@ -224,7 +246,7 @@ migrating:
 ```bash
 # sqlcmd runs inside the container and seed.sql is on the host: send the file on standard input.
 # A bare "-i seed.sql" is looked up in the container and fails with "Invalid filename".
-docker exec -i sqldb sh -c 'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd "$@"' sh \
+docker exec -i "${CONTAINER_NAME:-sqldb}" sh -c 'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd "$@"' sh \
   -S localhost -U sa -C -b -d appdb -i /dev/stdin < seed.sql
 ```
 

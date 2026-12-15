@@ -1,6 +1,6 @@
 ---
 name: wait-category-analysis
-description: "Diagnose current or recent query slowness from lock, CPU, IO, memory and network waits. Inspect live requests in the affected database and use Query Store for historical waits when available."
+description: "Use when the user asks which waits (lock, CPU, IO, memory or network) are slowing queries. For live blockers use `check-live-blocking`, for one slow query use `slow-query-investigation`, and for server-wide pressure use `resource-usage-sqlserver`."
 argument-hint: "[LookbackMinutes] [TopN] [SnapshotDurationSeconds]"
 ---
 

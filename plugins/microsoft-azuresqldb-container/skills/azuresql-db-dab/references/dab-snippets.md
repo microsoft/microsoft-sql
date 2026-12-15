@@ -122,7 +122,7 @@ if [ -z "${MSSQL_SA_PASSWORD:-}" ]; then
   exit 1
 fi
 export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
-docker exec -e SQLCMDPASSWORD -i sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa \
+docker exec -e SQLCMDPASSWORD -i "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa \
   -C -b -d appdb -Q \
   "IF OBJECT_ID('dbo.Books') IS NULL CREATE TABLE dbo.Books(id INT IDENTITY PRIMARY KEY, title NVARCHAR(200));
    INSERT INTO dbo.Books(title) VALUES (N'Dune'),(N'Neuromancer');"

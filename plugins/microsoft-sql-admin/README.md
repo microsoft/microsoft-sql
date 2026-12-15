@@ -1,6 +1,6 @@
 # Microsoft SQL administration
 
-`microsoft-sql-admin` · Version 1.0.0
+`microsoft-sql-admin` · Version 1.1.0
 
 Diagnose and administer SQL Server, Azure SQL Database, Azure SQL Managed Instance, and Fabric SQL databases, including performance and wait analysis, Query Store and execution plans, blocking and deadlocks, backup and recovery, high availability and disaster recovery, security, schema health, and SQL Server Agent jobs.
 
@@ -84,11 +84,11 @@ no SQL tool is available they give you the T-SQL to run and interpret the result
 The server sends telemetry to Microsoft by default. To turn it off, set
 `SQLTOOLS__TELEMETRYENABLED=false` for the server process, in the same place as `CONNECTION_STRING`.
 
-Hosts ask for your approval before they run one of the server's tools. For scripted or
-non-interactive use, allow the `sql-tools` server's tools in the host's own permission settings,
-for example `default_tools_approval_mode = "approve"` under `[mcp_servers.sql-tools]` in Codex's
-`config.toml`, or `"permissions": {"allow": ["Mcp(sql-tools:*)"]}` in `.cursor/cli.json` for
-Cursor's command-line agent.
+Hosts ask for your approval before they run one of the server's tools. In Codex, keep the default prompts or set tool permissions for the plugin under
+`[plugins."microsoft-sql-admin@microsoft-sql".mcp_servers.sql-tools]` in `config.toml`.
+If Codex filters CONNECTION_STRING, use the [standalone Codex setup](skills/sql-tools-mcp-setup/SKILL.md#codex).
+Only use `[mcp_servers.sql-tools]` for a standalone server with a configured transport.
+In Cursor CLI, review the permissions for `Mcp(sql-tools:*)` in `.cursor/cli.json` before allowing tools.
 
 Install `microsoft-sql` alongside this plugin for application development. That plugin does not
 declare a second MCP server; its skills can use the administration plugin's connected server.
@@ -119,10 +119,10 @@ end-to-end SQL Server to Azure migration.
 
 ## SQL Tools MCP server
 
-This plugin configures `Microsoft.SqlServer.SQLtools.MCPserver@4.0.0` through
+This plugin configures `Microsoft.SqlServer.SQLtools.MCPserver@1.0.0` through
 `mcp.json` (and `.mcp.json` for Claude-compatible hosts). The host downloads the package
 separately; it is not included in this repository. Review its
-[Microsoft software license terms](https://www.nuget.org/packages/Microsoft.SqlServer.SQLtools.MCPserver/4.0.0/License)
+[Microsoft software license terms](https://www.nuget.org/packages/Microsoft.SqlServer.SQLtools.MCPserver/1.0.0/License)
 before using it. The repository's MIT license applies to the plugin content, not the MCP package.
 
 The plugin enables External skill delivery and disables preview features. The installed skill

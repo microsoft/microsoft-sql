@@ -69,7 +69,7 @@ Parameters: TopN={{TopN}}, DataIoThreshold={{DataIoThreshold}}%,
 
 {{If no rows in Step 6: "No scans detected in active sessions." Then report Step 6b for the stored plans.}}
 {{If rows: list sessions or stored plans with detected scan patterns, query_hash or query_id, and recommended actions.
-  For an index scan with a plan-affecting conversion, name the index and the convert_expression: the fix is the data type, not a new index.}}
+  For a Seek Plan warning, name the affected index, convert_issue and convert_expression. Record whether the predicate confirms the cause.}}
 
 ---
 

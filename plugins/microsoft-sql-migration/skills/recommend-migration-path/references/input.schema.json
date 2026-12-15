@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/fredgis/sql-migration-advisor/skills/recommend-migration-path/schemas/input.schema.json",
   "title": "Normalized migration profile",
-  "description": "The profile recommend-migration-path evaluates, after the interview has converted labels and prose into canonical IDs. reference/input-contract.md remains the prose authority; this file is the machine-checkable form of its section 4 canonical fields. It types the shape, not the full option vocabulary: the option IDs are already guarded by the interview-conforms-to-contract gate, and restating several hundred of them here would create a second copy to drift. Written in the JSON Schema subset implemented by tests/validate-scenarios.mjs.",
+  "description": "The profile recommend-migration-path evaluates, after the interview has converted labels and prose into canonical IDs. reference/input-contract.md remains the prose authority; this file is the machine-checkable form of its section 4 canonical fields. It types the shape, not the full option vocabulary: the option IDs are already guarded by the interview-conforms-to-contract gate, and restating several hundred of them here would create a second copy to drift.",
   "type": "object",
   "required": [
     "intent",
@@ -293,7 +293,7 @@
         "PREVIEW_REFUSED",
         "UNKNOWN"
       ],
-      "description": "Whether the customer accepts a service or capability still in preview. COPILOT-AGENT reads it for the control-plane branch, and it gates the Arc to Azure SQL Database orchestration and the Hyperscale cross-database limited preview. UNKNOWN holds the preview option rather than granting it."
+      "description": "Whether the customer accepts a service or capability still in preview. COPILOT-AGENT reads it for the control-plane branch, and it gates the Arc to Azure SQL Database orchestration, cross-instance Service Broker and the Hyperscale cross-database limited preview. UNKNOWN holds the preview option rather than granting it."
     },
     "recovery_model": {
       "enum": [

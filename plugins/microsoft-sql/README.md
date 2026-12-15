@@ -1,6 +1,6 @@
 # Microsoft SQL
 
-`microsoft-sql` · Version 1.0.0
+`microsoft-sql` · Version 1.1.0
 
 Build and operate Azure SQL Database applications, from provisioning and secure connections through schema design, deployment, data movement, performance tuning, vector search, RAG, and local development with the Azure SQL Database container.
 

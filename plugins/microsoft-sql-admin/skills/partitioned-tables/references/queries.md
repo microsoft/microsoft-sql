@@ -1,4 +1,6 @@
 # Partitioned Tables Analysis — SQL Queries
+
+For XML queries with ODBC `sqlcmd`, use `sqlcmd -I` to enable `QUOTED_IDENTIFIER`.
 Run all queries with the SQL query tool. Replace {{parameter}} placeholders with values from the skill parameters.
 
 ### Step 1: Detect Platform and Capabilities
@@ -1262,7 +1264,7 @@ LEFT JOIN (
 ) ov 
     ON ov.KeyColumns = mr.ProposedKeyColumns
     OR (mr.EqualityColumns IS NOT NULL 
-        AND ov.KeyColumns LIKE mr.EqualityColumns + '%')
+        AND LEFT(ov.KeyColumns, LEN(mr.EqualityColumns)) = mr.EqualityColumns)
         OPTION (MAXDOP 1);
 
 ----------------------------------------------------------------------
@@ -1541,9 +1543,9 @@ SELECT TOP (50)
             THEN 'Partition elimination active — query is efficiently targeting specific partitions'
         WHEN qp.query_plan.exist('//*[local-name()="SeekKeys"]/*[*[local-name()="RangeColumns"]/*[local-name()="ColumnReference"][substring(@Column,1,5)="PtnId"]]') = 1
             THEN 'Seek on constant partition ids '
-                 + ISNULL(qp.query_plan.value('(//*[local-name()="SeekKeys"]/*[*[local-name()="RangeColumns"]/*[local-name()="ColumnReference"][substring(@Column,1,5)="PtnId"]]//*[local-name()="Const"]/@ConstValue)[1]', 'NVARCHAR(20)'), '?')
+                 + ISNULL(qp.query_plan.value('(//*[local-name()="SeekKeys"]/*[*[local-name()="RangeColumns"]/*[local-name()="ColumnReference"][substring(@Column,1,5)="PtnId"]]/*[local-name()="RangeExpressions"]/*[1]//*[local-name()="Const"]/@ConstValue)[1]', 'NVARCHAR(20)'), '?')
                  + ' to '
-                 + ISNULL(qp.query_plan.value('(//*[local-name()="SeekKeys"]/*[*[local-name()="RangeColumns"]/*[local-name()="ColumnReference"][substring(@Column,1,5)="PtnId"]]//*[local-name()="Const"]/@ConstValue)[last()]', 'NVARCHAR(20)'), '?')
+                 + ISNULL(qp.query_plan.value('(//*[local-name()="SeekKeys"]/*[*[local-name()="RangeColumns"]/*[local-name()="ColumnReference"][substring(@Column,1,5)="PtnId"]]/*[local-name()="RangeExpressions"]/*[1]//*[local-name()="Const"]/@ConstValue)[last()]', 'NVARCHAR(20)'), '?')
                  + ' — elimination only if fewer than the table''s partitions (Step 4); all of them means none'
         ELSE 'Review plan manually'
     END AS Recommendation

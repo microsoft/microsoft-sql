@@ -183,13 +183,13 @@ Three questions ask whether something exists before asking what it is, so that *
 |---|---|---|---|---|
 | `scope` | ID | `SINGLE_DB` · `FEW_DATABASES` · `LARGE_ESTATE` | Estate-discovery branch | Treated as a single profile; the estate branch does not fire |
 | `source_location` | ID | 6 location IDs | MI Link, transactional replication, native restore, cross-cloud matrix | MI Link and replication become `unknown_requires_assessment` |
-| `source_version` | ID | 7 version IDs | Every version floor: MI Link 2016+, LRS 2008–2022, AG 2012+, DAG 2016+, replication publisher 2016+, Arc 2014+ | All version-gated methods become `unknown_requires_assessment` |
+| `source_version` | ID | 7 version IDs | Every version floor: MI Link 2016+, LRS 2008+, AG 2012+, DAG 2016+, replication publisher 2016+, Arc 2014+ | All version-gated methods become `unknown_requires_assessment` |
 | `intent` | ID | 4 intent IDs | Arc in-place control-plane path | Assumed `MIGRATE_NOW`, stated as an assumption |
 | `driver` | ID | 6 driver IDs | Fabric branch, AVS branch, ranking preference | No driver-specific branch fires; ranking falls back to compatibility |
 | `management_model` | ID | 3 model IDs | PaaS vs IaaS vs Kubernetes family | Blocks the family split; return a shortlist |
 | `feature_dependencies` | list | See §5 | Phase A eligibility for SQL MI and SQL DB | SQL MI and SQL DB held at `unknown_requires_assessment` |
 | `feature_dependencies_state` | ID | `ANSWERED` · `NONE_CONFIRMED` · `UNKNOWN` · `NOT_APPLICABLE` | Says why the list is empty, which the list itself cannot | Treated as `UNKNOWN`: an empty list without a state is not a confirmed absence |
-| `preview_acceptable` | ID | `PREVIEW_ACCEPTED` · `PREVIEW_REFUSED` · `UNKNOWN` | `COPILOT-AGENT` control-plane branch, the Arc → Azure SQL Database orchestration (documented, not handed off), the Hyperscale cross-database limited preview | Preview options stay unavailable; the GA route is unaffected |
+| `preview_acceptable` | ID | `PREVIEW_ACCEPTED` · `PREVIEW_REFUSED` · `UNKNOWN` | `COPILOT-AGENT` control-plane branch, the Arc → Azure SQL Database orchestration (documented, not handed off), cross-instance Service Broker and the Hyperscale cross-database limited preview | Preview options stay unavailable; the GA route is unaffected |
 | `recovery_model` | ID | `FULL` · `BULK_LOGGED` · `SIMPLE` · `UNKNOWN` | `DMS-MODE`: online DMS requires `FULL`. Log shipping also accepts `BULK_LOGGED`, so the field carries the answer, not a verdict | Online mode is never assumed; the gate holds at `unknown_requires_assessment` |
 | `log_chain_status` | ID | `CHAIN_INTACT` · `CHAIN_BROKEN` · `UNKNOWN` | `DMS-MODE`: the second half of the online requirement, independent of the recovery model | Online mode is never assumed; the gate holds at `unknown_requires_assessment` |
 | `ancillary_services` | list | SSIS · SSRS · SSAS · TDE · SQL Agent jobs · logins · others named by the user | Remediation scope and what the prerequisite plan inherits | Nothing is assumed present or absent |
@@ -319,4 +319,4 @@ Rules:
 4. No hard gate consumes a field absent from this contract.
 5. A blank or unrecognised answer never resolves to `NONE_CONFIRMED`.
 
-Rules 1 to 3 are enforced by the `interview-round-trip` and field-coverage gates in `tests/run-tests.mjs`. Rules 4 and 5 are enforced by the golden scenarios.
+Check that each answer survives the interview round trip and that the resulting recommendation follows all five rules.

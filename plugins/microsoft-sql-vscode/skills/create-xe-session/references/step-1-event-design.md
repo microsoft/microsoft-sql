@@ -98,6 +98,7 @@ ADD EVENT sqlserver.sql_statement_completed(
     )
     WHERE (
         [duration] > ({{ValidatedDuration}})
+        AND [sqlserver].[database_name] = N'{{EscapedDatabaseName}}'
         AND [sqlserver].[like_i_sql_unicode_string](
             [statement], N'%{{EscapedStatementPattern}}%')
     )
@@ -108,6 +109,7 @@ ADD EVENT sqlserver.sp_statement_completed(
     )
     WHERE (
         [duration] > ({{ValidatedDuration}})
+        AND [sqlserver].[database_name] = N'{{EscapedDatabaseName}}'
         AND [sqlserver].[like_i_sql_unicode_string](
             [statement], N'%{{EscapedStatementPattern}}%')
     )
@@ -120,6 +122,7 @@ Omit the `ACTION` block when no action is necessary. Never execute unresolved pl
 
 - Session names must be simple identifiers and escaped with `QUOTENAME` semantics.
 - Numeric settings must remain in documented bounds.
+- For a database-specific request, use the confirmed database name on every event. Omit the database predicate only for an explicitly broader scope.
 - Double every single quote in string predicate values.
 - Percent and underscore retain LIKE wildcard behavior only when the user intends it.
 - Never paste unescaped user text into DDL.

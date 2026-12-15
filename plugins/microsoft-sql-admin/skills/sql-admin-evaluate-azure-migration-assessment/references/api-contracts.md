@@ -87,7 +87,7 @@ Read column metadata and telemetry rows from the successful terminal response's 
 3. Parse V1 and V2 independently. Parse a non-`_V2` body as report JSON.
 4. Decode the additional base64 and gzip layer in an `_V2` body, then parse the returned JSON.
 5. Replace JSON `NaN` values with `null` before parsing.
-6. A decode or JSON failure invalidates only that candidate. Report the diagnostic and use the other version when it is valid.
+6. Require the family's actual result in each candidate. A missing or empty result, decode error or invalid JSON disqualifies that version, even when it is newer. Report the diagnostic and use the other version when it is valid.
 7. When both versions are valid, parse `ObservedTimestampUTC` as a date/time value. Select V2 only when it is strictly newer; otherwise select V1. Never compare timestamps as strings.
 
 If the ARM response includes top-level `decodeErrors`, each entry's zero-based `rowIndex` identifies a row in `body.properties.rows` whose `Body` is null. Report its `message`, exclude only that candidate, and continue with valid rows. Payload-size-limit failures still stop the request rather than returning partial data.
@@ -101,7 +101,7 @@ Process these families:
 
 A valid Suitability report is required. If neither `Suitability` nor `Suitability_V2` is valid, report the error and stop. Treat a missing or invalid individual SKU family as unavailable without stopping the other report processing.
 
-Require Suitability `EndedOn` and each available selected SKU report's `ObservedTimestampUTC` to be later than `triggerRequestedAt`. If a selected report is stale, repeat telemetry retrieval and decoding up to three times. If any selected report remains stale, identify the stale report families and stop without combining or rendering them with ARG cost or settings data.
+Require Suitability `EndedOn` and each available selected SKU report's `ObservedTimestampUTC` to be later than `triggerRequestedAt`. If a selected report is stale, repeat telemetry retrieval and decoding up to three times. If Suitability remains stale, stop. Mark each stale SKU family pending and omit its sizing and cost. Continue with valid, fresh families only.
 
 
 ### Freshness and database identity

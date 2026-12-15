@@ -393,6 +393,8 @@ CPU and logical reads only — upgrade to SQL 2017+ for memory grant columns.
 
 ## Step 7: Historical Top Memory Grant Consumers (Query Store)
 
+Skip both queries before SQL Server 2017. They require `avg_tempdb_space_used` (also available in Azure SQL).
+
 Requires Query Store to be enabled on the target database. The query includes a preflight check —
 if Query Store is disabled or in an error state, it returns an explicit message instead of empty results.
 
@@ -434,7 +436,7 @@ BEGIN
     WHERE i.end_time >= DATEADD(HOUR, -{{HistoryLookbackHours}}, SYSUTCDATETIME())
     GROUP BY q.query_hash
     HAVING AVG(rs.avg_query_max_used_memory) * 8.0 / 1024.0 > 5  -- > 5 MB average grant
-        OR (AVG(rs.avg_query_max_used_memory) > 0 AND AVG(rs.avg_tempdb_space_used) > 0)  -- a grant and tempdb use: a spill
+        OR (AVG(rs.avg_query_max_used_memory) > 0 AND AVG(rs.avg_tempdb_space_used) > 0)  -- possible spill or temporary object writes
     ORDER BY AVG(rs.avg_query_max_used_memory) DESC
     OPTION (MAXDOP 1, MAX_GRANT_PERCENT = 5);
 END
@@ -490,7 +492,7 @@ BEGIN
     WHERE i.end_time >= DATEADD(HOUR, -{{HistoryLookbackHours}}, SYSUTCDATETIME())
     GROUP BY q.query_id, p.plan_id, q.object_id, q.query_hash, p.query_plan_hash, p.is_forced_plan
     HAVING AVG(rs.avg_query_max_used_memory) * 8.0 / 1024.0 > 5  -- > 5 MB average grant
-        OR (AVG(rs.avg_query_max_used_memory) > 0 AND AVG(rs.avg_tempdb_space_used) > 0)  -- a grant and tempdb use: a spill
+        OR (AVG(rs.avg_query_max_used_memory) > 0 AND AVG(rs.avg_tempdb_space_used) > 0)  -- possible spill or temporary object writes
     ORDER BY AVG(rs.avg_query_max_used_memory) DESC
     OPTION (MAXDOP 1, MAX_GRANT_PERCENT = 5);
 END
@@ -509,9 +511,8 @@ END
   come from Query Store's `*_query_max_used_memory`, which records the memory **grant** (in 8 KB pages), not
   the memory used. Query Store does not record use: compare Step 6 (`max_used_grant_mb`) or the live Step 3
   before calling a grant wasted
-- `avg_tempdb_mb > 0` on a statement that has a grant → Its sort or hash spilled. A small grant (about 1 MB)
-  with far more rows than the plan estimated is the usual picture. A statement with tempdb use and no grant
-  fills a temporary table or a table variable; that is not a spill
+- `avg_tempdb_mb > 0` with a grant may indicate a spill or writes to a temporary table or table variable.
+  Confirm with `total_spills` in Step 6 or an actual plan before considering grant changes.
 - `plan_count > 1` (hash version) → Multiple plans for the same query shape — check for parameter
   sniffing causing different grant sizes across plans
 - `is_forced_plan = 1` (ID version) → A plan is being forced — verify it has an appropriate memory grant

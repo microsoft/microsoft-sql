@@ -45,8 +45,7 @@ public sealed class AzureSqlFixture : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        var builder = new ContainerBuilder()
-            .WithImage("mcr.microsoft.com/mssql/azure-sql-db-server:latest")
+        var builder = new ContainerBuilder("mcr.microsoft.com/mssql/azure-sql-db-server:latest")
             .WithEnvironment("ACCEPT_EULA", "Y")
             .WithEnvironment("MSSQL_SA_PASSWORD", Sa)
             .WithPortBinding(1433, assignRandomHostPort: true)

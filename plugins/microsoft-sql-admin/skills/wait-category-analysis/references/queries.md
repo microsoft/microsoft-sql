@@ -436,7 +436,8 @@ DECLARE @TopN INT = {{TopN}};  -- default: 20
         ON p.plan_id = ws.plan_id
     INNER JOIN sys.query_store_runtime_stats_interval rsi
         ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-    WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    -- Include overlapping Query Store intervals. Aggregates may include earlier executions.
+WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
       AND q.is_internal_query = 0
     GROUP BY q.query_id, q.query_hash
     ORDER BY total_wait_ms DESC
@@ -455,7 +456,7 @@ TopWaiters AS (
         ON p.plan_id = ws.plan_id
     INNER JOIN sys.query_store_runtime_stats_interval rsi
         ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-    WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
     GROUP BY rq.query_hash, p.query_plan_hash, ws.wait_category_desc
 )
 SELECT
@@ -489,7 +490,7 @@ DECLARE @TopN INT = {{TopN}};  -- default: 20
         ON p.plan_id = ws.plan_id
     INNER JOIN sys.query_store_runtime_stats_interval rsi
         ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-    WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
       AND q.is_internal_query = 0
     GROUP BY q.query_id
     ORDER BY total_wait_ms DESC
@@ -507,7 +508,7 @@ TopWaiters AS (
         ON p.plan_id = ws.plan_id
     INNER JOIN sys.query_store_runtime_stats_interval rsi
         ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-    WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
     GROUP BY rq.query_id, p.plan_id, ws.wait_category_desc
 )
 SELECT

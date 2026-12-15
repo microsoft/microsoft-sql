@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Normative crosswalk from the Advisor's normalizedProfile to the prerequisite skill's question fields. The consumer is told not to ask again for a fact the Advisor already established, but the two skills name and type their facts differently, so without this table the rule cannot be implemented deterministically: two implementations reading the same handoff would disagree about which questions are already answered. Every entry states what converts, what does not, and what the consumer may claim as a result. Enforced by tests/check-prerequisite-skill.mjs.",
+  "description": "Normative crosswalk from the Advisor's normalizedProfile to the prerequisite skill's question fields. The consumer is told not to ask again for a fact the Advisor already established, but the two skills name and type their facts differently, so without this table the rule cannot be implemented deterministically: two implementations reading the same handoff would disagree about which questions are already answered. Every entry states what converts, what does not, and what the consumer may claim as a result.",
   "conversionKinds": {
     "direct": "The value carries over unchanged, or through a documented label-to-ID mapping.",
     "vocabulary": "The value carries over but the allowed values differ and must be translated.",

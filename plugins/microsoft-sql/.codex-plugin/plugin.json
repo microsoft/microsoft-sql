@@ -1,6 +1,6 @@
 {
   "name": "microsoft-sql",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Build and operate Azure SQL Database applications, from provisioning and secure connections through schema design, deployment, data movement, performance tuning, vector search, RAG, and local development with the Azure SQL Database container.",
   "author": {
     "name": "Microsoft"

@@ -22,6 +22,12 @@ Every upgrade gets an impact list. The caller should see each crossed change, wh
 
 Examples show the line where the change landed; always confirm against the notes you read.
 
+## Crossing into 8.0
+
+- Check the runtime first. Modern .NET needs .NET 10 or later. For .NET Framework, verify the supported target and binding redirects separately.
+- TCP connections default to `MultiSubnetFailover=true`. Check any dependency on the old default and test failover.
+- Match installed companion package versions. Azure Attestation (`Attestation Protocol=AAS`) requires `Microsoft.Data.SqlClient.Extensions.Azure` even with SQL authentication.
+
 ## Report
 
 Lead the hand-off with this table, most severe first. Write one row per crossed change: the release-note fact, the matching project usage, the action or approval needed, and who verifies it. If the app uses the changed feature, say so plainly; don't make a required action conditional. Don't bury breaking or behavior changes in a general summary.

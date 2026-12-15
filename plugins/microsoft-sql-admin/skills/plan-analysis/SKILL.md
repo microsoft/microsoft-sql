@@ -6,6 +6,8 @@ argument-hint: "[ShowplanFilePath]"
 
 # Execution Plan Analysis
 
+For XML queries with ODBC `sqlcmd`, use `sqlcmd -I` to enable `QUOTED_IDENTIFIER`.
+
 Use this skill when the user wants to understand or analyze a SQL Server execution plan. This provides plan summaries, operator cost rankings, and bottleneck identification — all without executing any queries.
 
 ## When to Use
@@ -102,7 +104,7 @@ If the user provides a query instead:
 
 ### Step 2: Plan Summary
 
-Read the showplan XML (namespace `http://schemas.microsoft.com/sqlserver/2004/07/showplan`) and build a high-level overview for each statement (`StmtSimple` element):
+Read the showplan XML (namespace `http://schemas.microsoft.com/sqlserver/2004/07/showplan`) and build a high-level overview for each statement (`StmtSimple` or `StmtCond` with a plan under `Condition/QueryPlan`):
 - Statement text — `StatementText` attribute
 - Total estimated cost — `StatementSubTreeCost` attribute
 - Degree of parallelism (DOP) — `DegreeOfParallelism` attribute on `QueryPlan` (absent or 1 for serial plans)
@@ -126,14 +128,14 @@ SELECT s.value('@StatementId', 'int') AS StatementId,
        r.value('@NodeId', 'int') AS NodeId,
        r.value('@PhysicalOp', 'nvarchar(128)') AS PhysicalOp,
        CASE WHEN c.RawOwnCost < 0 THEN 0 ELSE c.RawOwnCost END AS OwnCost
-FROM @plan.nodes('//StmtSimple') AS statements(s)
-CROSS APPLY s.nodes('QueryPlan//RelOp') AS operators(r)
+FROM @plan.nodes('//*[self::StmtSimple or self::StmtCond]') AS statements(s)
+CROSS APPLY s.nodes('(QueryPlan, Condition/QueryPlan)//RelOp') AS operators(r)
 CROSS APPLY (SELECT CAST(r.value('@EstimatedTotalSubtreeCost', 'float') AS decimal(38,15))
     - CAST(ISNULL(r.value('sum(*/RelOp/@EstimatedTotalSubtreeCost)', 'float'), 0) AS decimal(38,15))) AS c(RawOwnCost)
 ORDER BY StatementId, OwnCost DESC, NodeId;
 ```
 
-For a plan with several statements, analyze each `StmtSimple` separately.
+For a plan with several statements, analyze each `StmtSimple` and `StmtCond` separately.
 
 **For bottleneck investigation** ("find bottlenecks", "why is this query slow?", "identify performance issues", "where to focus optimization"):
 

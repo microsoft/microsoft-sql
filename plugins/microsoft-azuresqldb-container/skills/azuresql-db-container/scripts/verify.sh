@@ -6,9 +6,9 @@
 # Database engine (EngineEdition=5 / Edition='SQL Azure') and is usable.
 #
 # Steps:
-#   1. Pick a free host port starting at 1433.
+#   1. Let Docker allocate a loopback port unless HOST_PORT is set.
 #   2. Pass no --platform: the runtime selects the native amd64 or arm64 image.
-#   3. docker run the engine image (FAIL CLOSED on the SQL Server image).
+#   3. docker create and start the engine image (FAIL CLOSED on the SQL Server image).
 #   4. Wait-until-ready with the sqlcmd -C -b -l 2 retry loop.
 #   5. Assert EngineEdition=5 AND Edition='SQL Azure' (non-zero exit otherwise).
 #   6. CREATE DATABASE appdb.
@@ -16,13 +16,14 @@
 #   8. Tear down with docker rm -f, unless --keep is passed.
 #
 set -euo pipefail
+export MSYS_NO_PATHCONV=1 MSSQL_SA_PASSWORD
 
 # ----------------------------------------------------------------------------
 # Config (override via env)
 # ----------------------------------------------------------------------------
 IMAGE="${IMAGE:-mcr.microsoft.com/mssql/azure-sql-db-server:latest}"
 export SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD to a private password}"
-CONTAINER="${CONTAINER:-sqldb-verify}"
+CONTAINER="${CONTAINER:-sqldb-verify-$$}"
 SQLCMD="/opt/mssql-tools18/bin/sqlcmd"
 
 KEEP=0
@@ -46,13 +47,9 @@ case "$IMAGE" in
 esac
 
 # ----------------------------------------------------------------------------
-# 1. Pick a free host port starting at 1433.
+# 1. Let Docker allocate a loopback port unless HOST_PORT is set.
 # ----------------------------------------------------------------------------
-HOST_PORT=1433
-while lsof -nP -iTCP:"$HOST_PORT" -sTCP:LISTEN >/dev/null 2>&1; do
-  HOST_PORT=$((HOST_PORT + 1))
-done
-echo "==> Using host port $HOST_PORT"
+HOST_PORT=${HOST_PORT:-}
 
 # ----------------------------------------------------------------------------
 # 2. No --platform by default: the image has native linux/amd64 and
@@ -66,10 +63,10 @@ if [ -n "${PLATFORM:-}" ]; then
 fi
 
 # ----------------------------------------------------------------------------
-# 3. docker run the engine image.
+# 3. docker create and start the engine image.
 # ----------------------------------------------------------------------------
 cleanup() {
-  if [ "$KEEP" -eq 1 ]; then
+  if [ "$?" -eq 0 ] && [ "$KEEP" -eq 1 ]; then
     echo "==> --keep set: leaving container '$CONTAINER' running on localhost,$HOST_PORT"
   else
     docker rm -f "$owned_id" >/dev/null 2>&1 || true
@@ -77,12 +74,15 @@ cleanup() {
 }
 
 echo "==> Starting engine: $IMAGE"
-owned_id=$(docker run -d --name "$CONTAINER" ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} \
+owned_id=$(docker create --name "$CONTAINER" ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} \
   -e "ACCEPT_EULA=Y" \
   -e MSSQL_SA_PASSWORD -e SQLCMDPASSWORD \
   -p "127.0.0.1:$HOST_PORT:1433" \
   "$IMAGE")
 trap cleanup EXIT
+docker start "$owned_id" >/dev/null
+endpoint=$(docker port "$owned_id" 1433/tcp)
+HOST_PORT=${endpoint##*:}
 
 # ----------------------------------------------------------------------------
 # 4. Wait-until-ready with the sqlcmd -C -b -l 2 retry loop.

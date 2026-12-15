@@ -1,6 +1,6 @@
 {
   "name": "microsoft-azuresqldb-container",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Develop and test applications locally with the Azure SQL Database container, including setup, secure connections, schema and data management, CI, migration from SQL Server containers, local-to-cloud workflows, APIs, and RAG.",
   "author": {
     "name": "Microsoft"

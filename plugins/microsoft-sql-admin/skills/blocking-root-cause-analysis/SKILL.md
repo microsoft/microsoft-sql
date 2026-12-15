@@ -190,7 +190,8 @@ INNER JOIN sys.query_store_wait_stats ws
     ON p.plan_id = ws.plan_id
 INNER JOIN sys.query_store_runtime_stats_interval rsi
     ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-WHERE rsi.start_time >= DATEADD(MINUTE, -60, GETUTCDATE())
+-- Include overlapping Query Store intervals. Aggregates may include earlier executions.
+WHERE rsi.end_time > DATEADD(MINUTE, -60, GETUTCDATE())
   AND q.is_internal_query = 0
 GROUP BY q.query_id, ws.wait_category_desc
 ORDER BY [Total Wait Time (ms)] DESC;

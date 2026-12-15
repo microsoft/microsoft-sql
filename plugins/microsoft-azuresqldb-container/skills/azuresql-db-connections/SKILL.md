@@ -58,7 +58,7 @@ export MSSQL_SA_PASSWORD
 docker run -d --name sqldb -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
   -p 127.0.0.1::1433 mcr.microsoft.com/mssql/azure-sql-db-server:latest
 query_master() {
-  docker exec sqldb sh -c \
+  docker exec "${CONTAINER_NAME:-sqldb}" sh -c \
     'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd -S localhost -d master -U sa -C -b -l 2 -t 10 -Q "$1"' sh "$1"
 }
 for ((attempt=1; attempt<=30; attempt++)); do

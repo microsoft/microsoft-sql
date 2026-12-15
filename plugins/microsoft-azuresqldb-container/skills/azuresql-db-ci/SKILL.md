@@ -143,19 +143,51 @@ No registry secret is needed: the image is public on Microsoft Container Registr
 Free port, ready-wait, provision appdb in one shape:
 
 ```bash
-(
+set -eu
 set +x
-: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in the CI secret store and map it into this step}"
-export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
-HOST_PORT=1433; while lsof -nP -iTCP:"$HOST_PORT" -sTCP:LISTEN >/dev/null 2>&1; do HOST_PORT=$((HOST_PORT+1)); done
-docker rm -f sqldb 2>/dev/null
-docker run -d --name sqldb -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD -e SQLCMDPASSWORD \
-  -p "$HOST_PORT:1433" mcr.microsoft.com/mssql/azure-sql-db-server:latest
-until docker exec sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 \
-  -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" >/dev/null 2>&1; do sleep 2; done
+export MSYS_NO_PATHCONV=1
+export MSSQL_SA_PASSWORD SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Map the CI secret into this step}"
+name=$(docker create -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
+  -p 127.0.0.1::1433 mcr.microsoft.com/mssql/azure-sql-db-server:latest)
+trap 'docker rm -f "$name" >/dev/null' EXIT
+docker start "$name" >/dev/null
+endpoint=$(docker port "$name" 1433/tcp)
+export HOST_PORT="${endpoint##*:}"
+failures=0
+ready=false
+for ((attempt=1; attempt<=60; attempt++)); do
+  if [ "$(docker inspect --format '{{.State.Running}}' "$name")" != true ]; then
+    echo "Container $name stopped. Check its logs." >&2
+    exit 1
+  fi
+  if last_error=$(docker exec -e SQLCMDPASSWORD "$name" /opt/mssql-tools18/bin/sqlcmd \
+      -S localhost -U sa -d master -C -b -l 2 -t 10 \
+      -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" 2>&1); then
+    ready=true
+    break
+  fi
+  case "$last_error" in
+    *"Login failed"*) failures=$((failures+1)); if [ "$failures" -ge 5 ]; then break; fi ;;
+    *) failures=0 ;;
+  esac
+  sleep 2
+done
+if [ "$ready" != true ]; then
+  printf '%s\n' "$last_error" >&2
+  exit 1
+fi
 echo "ready on localhost,$HOST_PORT"
-)
+# Run tests here, in this shell, before EXIT removes the job's container.
+# For a separate GitHub Actions test step, publish the port and ID and hand off cleanup:
+if [ -n "${GITHUB_ENV:-}" ]; then
+  printf 'HOST_PORT=%s\nSQL_CONTAINER_ID=%s\n' "$HOST_PORT" "$name" >> "$GITHUB_ENV"
+  trap - EXIT
+fi
 ```
+
+For separate steps, add an `if: always()` cleanup step that runs
+`[ -z "${SQL_CONTAINER_ID:-}" ] || docker rm -f "$SQL_CONTAINER_ID"` on this runner.
+
 
 ## Validation rules
 

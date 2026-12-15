@@ -51,5 +51,4 @@ that a deployed managed identity works. Repeat on the deployment host under its 
 For production code, bind application values the same way, keep connections short-lived,
 and define transaction boundaries explicitly for writes. `with pyodbc.connect(...)` alone
 manages a transaction but **does not close the connection**. Configure driver pooling before
-the first connection; avoid stacking independent pools. Shared retry, pool sizing and paused
-database handling belong to `connect-to-azure-sql`, not a Python-specific retry loop.
+the first connection. For `mssql-python`, call `mssql_python.pooling(max_size=25, idle_timeout=300)` before connecting. Later calls are ignored. If another pool owns the connections, set `pyodbc.pooling = False` before the first pyodbc connection. See `connect-to-azure-sql` for bounded retries.

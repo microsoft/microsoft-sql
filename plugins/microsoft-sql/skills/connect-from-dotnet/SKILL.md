@@ -11,15 +11,17 @@ Use `Microsoft.Data.SqlClient` for new code. Restore the **startup project** and
 
 ```shell
 dotnet restore Worker.csproj
-dotnet list Worker.csproj package --framework net8.0 --include-transitive
+dotnet list Worker.csproj package --framework net10.0 --include-transitive
 ```
 
-Read the resolved `Microsoft.Data.SqlClient` version. From 7.0, the driver's built-in `Active Directory ...` modes also require `Microsoft.Data.SqlClient.Extensions.Azure`. If absent, add a compatible extension version to that project and rebuild. SQL password authentication and an application supplying its own `AccessTokenCallback` or `AccessToken` do not need this extension just to connect.
+Read the resolved `Microsoft.Data.SqlClient` version. From 7.0, the driver's built-in `Active Directory ...` modes also require `Microsoft.Data.SqlClient.Extensions.Azure`. If absent, add the exact resolved driver version of the extension to that project and rebuild. SQL password authentication and an application supplying its own `AccessTokenCallback` or `AccessToken` do not need this extension just to connect.
 
-For a worker on SqlClient 7.0, substitute the latest compatible 7.0 patch of the extension for `X` and pin that version:
+On modern .NET, SqlClient 8.0 requires .NET 10 or later. A .NET 8 or 9 project can build successfully and still throw `PlatformNotSupportedException` at run time. Keep those apps on the latest supported 7.1 patch until retargeting. See the [driver lifecycle](https://learn.microsoft.com/sql/connect/ado-net/sqlclient-driver-support-lifecycle).
+
+For example, for a .NET 10 worker using SqlClient 8.0.0 with a built-in Entra mode:
 
 ```shell
-dotnet add Worker.csproj package Microsoft.Data.SqlClient.Extensions.Azure --version 7.0.X
+dotnet add Worker.csproj package Microsoft.Data.SqlClient.Extensions.Azure --version 8.0.0
 ```
 
 `Azure.Identity` might already be present for an unrelated Azure SDK. Its presence or the number of transitive packages does **not** prove a SqlClient provider is registered. For a built-in Entra mode, check the actual registration inside the running app before opening a connection:

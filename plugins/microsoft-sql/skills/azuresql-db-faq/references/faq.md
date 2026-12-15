@@ -118,7 +118,7 @@ registry sign-in and another image name: delete the sign-in and use the image ab
 Docker's default pull policy for `docker run` is `missing`: once a
 `:latest` is on disk it reuses that cached copy and never re-checks the registry, so you can
 silently keep running a stale build. Refresh with `docker pull mcr.microsoft.com/mssql/azure-sql-db-server:latest`,
-then recreate the container. Prefer an explicit pull over `docker run --pull always` so offline
+then follow the upgrade procedure. An existing container keeps its original image. To upgrade, pull the image, choose a new `CONTAINER_NAME` and a different host port, migrate the data, verify it, then switch the connection string. Keep the old container until the migration is verified. Prefer an explicit pull over `docker run --pull always` so offline
 work still works after the first pull.
 
 **Where do I report a bug in the container?** https://aka.ms/azuresqldb-container-bug.

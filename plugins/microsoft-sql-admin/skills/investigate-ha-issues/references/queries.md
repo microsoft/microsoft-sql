@@ -1,5 +1,7 @@
 # HA Investigation — SQL Queries
 
+For XML queries with ODBC `sqlcmd`, use `sqlcmd -I` to enable `QUOTED_IDENTIFIER`.
+
 Run each query with the SQL query tool. Replace {{parameter}} placeholders with values from the skill parameters (escape `'` as `''` in string values such as the AG name).
 
 ### Step 1: Platform Detection and HA Capability

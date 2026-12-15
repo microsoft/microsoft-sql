@@ -15,15 +15,23 @@ def analyze(xml,top=5):
     if '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():
         raise ValueError('DTD/entity declarations are outside the Showplan input contract')
     root=ET.fromstring(xml)
-    # A procedure plan lists its SET, DECLARE and control-of-flow statements with no cost and no QueryPlan.
-    statements=[statement for statement in root.findall('.//s:StmtSimple',NS)
-                if 'StatementSubTreeCost' in statement.attrib or statement.find('s:QueryPlan',NS) is not None]
-    if not statements: raise ValueError('No Showplan StmtSimple elements found')
+    # Keep condition plans separate from statements inside THEN, ELSE and loop bodies.
+    statements=[]
+    for statement in root.iter():
+        if statement.tag == '{'+NS['s']+'}StmtSimple':
+            plan_path='s:QueryPlan'
+        elif statement.tag == '{'+NS['s']+'}StmtCond':
+            plan_path='s:Condition/s:QueryPlan'
+        else:
+            continue
+        if 'StatementSubTreeCost' in statement.attrib or statement.find(plan_path,NS) is not None:
+            statements.append((statement,plan_path))
+    if not statements: raise ValueError('No costed Showplan statements found')
     output=[]
-    for statement in statements:
+    for statement,plan_path in statements:
         total=Decimal(statement.attrib['StatementSubTreeCost'])
         if not total.is_finite() or total<=0: raise ValueError('Statement cost must be positive and finite')
-        nodes=statement.findall('s:QueryPlan//s:RelOp',NS)
+        nodes=statement.findall(plan_path+'//s:RelOp',NS)
         if not nodes: raise ValueError('Statement contains no operators')
         adaptive = any(node.get('PhysicalOp') == 'Adaptive Join' or node.find('s:AdaptiveJoin', NS) is not None
                        for node in nodes)
