@@ -21,13 +21,13 @@ Parameters: TopN={{TopN}}, DatabaseName={{DatabaseName}}, MinExecutionCount={{Mi
 
 ### Bloat Assessment
 
-{{Summarize: single-use percentage, memory consumed by single-use plans, optimize for ad hoc status}}
+{{Summarize: single-use percentage, memory consumed by single-use plans, optimize for ad hoc status; distinguish Step 1 full-cache totals from Steps 3/7 TopN samples}}
 
 ---
 
 ### Top Single-Use Offenders
 
-{{Top 5 largest single-use ad hoc plans with SQL text and recommendations}}
+{{Top 5 largest single-use ad hoc plans with bounded SQL previews, truncation flags, plan handles and recommendations; matching prefixes alone are not duplicates}}
 
 ---
 
@@ -55,7 +55,7 @@ Parameters: TopN={{TopN}}, DatabaseName={{DatabaseName}}, MinExecutionCount={{Mi
 
 ### Recommended Actions
 
-{{Prioritized list of actions based on findings:}}
+{{Prioritized actions; configuration proposals include scope, permissions, approval, verification, rollback and limits for existing/Prepared plans:}}
 1. {{Highest priority finding and action}}
 2. {{Next priority}}
 ...

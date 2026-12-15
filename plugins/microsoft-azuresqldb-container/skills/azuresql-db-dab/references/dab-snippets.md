@@ -15,7 +15,7 @@ Assumes the container is running and `appdb` is provisioned (see
 **azuresql-db-container** / **azuresql-db-scaffold**), with a `dbo.Books` table.
 
 ```bash
-dotnet tool install --global Microsoft.DataApiBuilder   # once; needs .NET 8
+dotnet tool install --global Microsoft.DataApiBuilder --version 2.1.5   # once; needs .NET 8
 
 : "${SQL_CONNECTION_STRING:?Build and export SQL_CONNECTION_STRING as shown in SKILL.md Step 2}"
 dab init --database-type mssql \
@@ -46,9 +46,9 @@ export MSSQL_SA_PASSWORD SQL_CONNECTION_STRING
 docker network create appnet 2>/dev/null
 
 # SQL engine on the network (name: sqldb)
-docker run -d --name sqldb --network appnet --platform linux/amd64 \
+docker run -d --name sqldb --network appnet \
   -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
-  -p 127.0.0.1:1433:1433 sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
+  -p 127.0.0.1:1433:1433 mcr.microsoft.com/mssql/azure-sql-db-server:latest
 # ... wait for ready + CREATE DATABASE appdb (see azuresql-db-container) ...
 
 # DAB on the same network; connection host is sqldb, not localhost

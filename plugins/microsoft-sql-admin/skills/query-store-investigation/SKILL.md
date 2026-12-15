@@ -64,7 +64,7 @@ re-run the workload to compare plans.
 ### Top Resource-Consuming Queries (Last Hour)
 ```sql
 SELECT TOP 10
-    ([rs].[avg_duration]) [AvgDuration],
+    SUM([rs].[avg_duration] * [rs].[count_executions]) / SUM([rs].[count_executions]) [AvgDuration],
     SUM([rs].[count_executions]) [TotalExecutions],
     [qsq].[query_id],
     LEFT([qst].[query_sql_text], 100) AS query_text_snippet,
@@ -78,15 +78,15 @@ JOIN [sys].[query_store_plan] [qsp] ON [qsq].[query_id] = [qsp].[query_id]
 JOIN [sys].[query_store_runtime_stats] [rs] ON [qsp].[plan_id] = [rs].[plan_id]
 WHERE [rs].[last_execution_time] > DATEADD(HOUR, -1, GETUTCDATE())
     AND [rs].[execution_type] = 0
-GROUP BY [rs].[avg_duration], [qsq].[query_id], [qst].[query_sql_text], [qsq].[object_id]
-ORDER BY ([rs].[avg_duration]) DESC
+GROUP BY [qsq].[query_id], [qst].[query_sql_text], [qsq].[object_id]
+ORDER BY [AvgDuration] DESC
 OPTION (MAXDOP 1);
 ```
 
 ### Top Queries by Logical IO (Last Hour)
 ```sql
 SELECT TOP 10
-    ([rs].[avg_logical_io_reads]) [AvgLogicalIO],
+    SUM([rs].[avg_logical_io_reads] * [rs].[count_executions]) / SUM([rs].[count_executions]) [AvgLogicalIO],
     SUM([rs].[count_executions]) [TotalExecutions],
     [qsq].[query_id],
     LEFT([qst].[query_sql_text], 100) AS query_text_snippet,
@@ -99,8 +99,8 @@ JOIN [sys].[query_store_query_text] [qst] ON [qsq].[query_text_id] = [qst].[quer
 JOIN [sys].[query_store_plan] [qsp] ON [qsq].[query_id] = [qsp].[query_id]
 JOIN [sys].[query_store_runtime_stats] [rs] ON [qsp].[plan_id] = [rs].[plan_id]
 WHERE [rs].[last_execution_time] > DATEADD(HOUR, -1, GETUTCDATE())
-GROUP BY [rs].[avg_logical_io_reads], [qsq].[query_id], [qst].[query_sql_text], [qsq].[object_id]
-ORDER BY ([rs].[avg_logical_io_reads]) DESC
+GROUP BY [qsq].[query_id], [qst].[query_sql_text], [qsq].[object_id]
+ORDER BY [AvgLogicalIO] DESC
 OPTION (MAXDOP 1);
 ```
 
@@ -111,8 +111,8 @@ WITH Last24Hours AS (
         qsq.query_id,
         LEFT(qst.query_sql_text, 100) AS query_text_snippet,
         CASE WHEN qsq.object_id = 0 THEN N'Ad-hoc' ELSE OBJECT_NAME(qsq.object_id) END AS object_name,
-        AVG(rs.avg_duration) AS avg_duration,
-        AVG(rs.avg_logical_io_reads) AS avg_logical_io_reads,
+        SUM(rs.avg_duration * rs.count_executions) / SUM(rs.count_executions) AS avg_duration,
+        SUM(rs.avg_logical_io_reads * rs.count_executions) / SUM(rs.count_executions) AS avg_logical_io_reads,
         SUM(rs.count_executions) AS total_executions
     FROM sys.query_store_query qsq
     JOIN sys.query_store_query_text qst ON qsq.query_text_id = qst.query_text_id
@@ -126,8 +126,8 @@ LastHour AS (
         qsq.query_id,
         LEFT(qst.query_sql_text, 100) AS query_text_snippet,
         CASE WHEN qsq.object_id = 0 THEN N'Ad-hoc' ELSE OBJECT_NAME(qsq.object_id) END AS object_name,
-        AVG(rs.avg_duration) AS avg_duration,
-        AVG(rs.avg_logical_io_reads) AS avg_logical_io_reads,
+        SUM(rs.avg_duration * rs.count_executions) / SUM(rs.count_executions) AS avg_duration,
+        SUM(rs.avg_logical_io_reads * rs.count_executions) / SUM(rs.count_executions) AS avg_logical_io_reads,
         SUM(rs.count_executions) AS total_executions
     FROM sys.query_store_query qsq
     JOIN sys.query_store_query_text qst ON qsq.query_text_id = qst.query_text_id
@@ -177,7 +177,7 @@ DROP TABLE IF EXISTS #CurrentStats, #HistStats, #HistPlans,
     #BestHistPlan30Days, #CurrentPlans, #TotalCpuCurrentInterval;
 
 -- Current stats: aggregated CPU over the recent window
-SELECT TOP ({{TopN}})
+SELECT
     p.query_id,
     SUM(rs.count_executions * rs.avg_cpu_time) / SUM(rs.count_executions) AS AvgCpuTime,
     SUM(rs.count_executions)                                               AS ExecCount,
@@ -367,7 +367,25 @@ WHERE po.database_name = QUOTENAME(DB_NAME())
   AND (i.index_id IS NULL OR i.is_disabled = 1);
 ```
 
-Any row means forcing this plan will not take effect: do not present it as a fix on its own. The missing index is often the cause of the regression; propose recreating or re-enabling it (its definition is in the release script or source control). No rows means every index the plan names in this database is there; forcing can still fail for other reasons, so after the user forces it and the query recompiles, read `force_failure_count` and `last_force_failure_reason_desc` for the plan. Indexes in other databases are not checked, and a plan nested deeper than the `xml` type allows (128 levels) returns no rows; read its `Object` elements from the plan text instead.
+Any row means forcing this plan will not take effect: do not present it as a fix on its own. `missing` means no index has that name now: it was dropped, or renamed. List the table's indexes as they are now and compare their key columns with the plan's index (its definition is in the release script or source control):
+
+```sql
+DECLARE @table nvarchar(517) = N'<schema_name>.<table_name>';
+SELECT i.name AS index_name, i.type_desc, i.is_disabled,
+       STUFF((SELECT N', ' + c.name
+              FROM sys.index_columns AS ic
+              JOIN sys.columns AS c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+              WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal > 0
+              ORDER BY ic.key_ordinal
+              FOR XML PATH('')), 1, 2, N'') AS key_columns
+FROM sys.indexes AS i
+WHERE i.object_id = OBJECT_ID(@table) AND i.index_id > 0
+ORDER BY i.index_id;
+```
+
+If an index with the same key columns is there under another name, the index was renamed: recreating it would build a duplicate. Propose renaming it back (`sp_rename`), after which the plan can be forced, or forcing a plan of the query that was compiled after the rename and names the index as it is now, if Query Store has one that performed well. If no index matches, the missing index is often the cause of the regression; propose recreating it (for a `disabled` row, re-enabling it).
+
+No rows means every index the plan names in this database is there; forcing can still fail for other reasons, so after the user forces it and the query recompiles, read `force_failure_count` and `last_force_failure_reason_desc` for the plan. Indexes in other databases are not checked, and a plan nested deeper than the `xml` type allows (128 levels) returns no rows; read its `Object` elements from the plan text instead.
 
 **To unforce a plan later:**
 ```sql

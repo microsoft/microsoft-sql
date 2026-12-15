@@ -6,7 +6,8 @@ Use this template to present the final investigation results. Adapt sections bas
 ## Data IO Pressure Investigation Report
 Database:   {{database name}}
 Date:       {{current date in YYYY-MM-DD format}}
-Data Source: sys.dm_db_resource_stats, sys.dm_exec_requests, sys.dm_exec_query_stats,
+Data Source: sys.dm_db_resource_stats (Azure SQL) or sys.dm_os_wait_stats (SQL Server),
+             sys.dm_exec_requests, sys.dm_exec_query_stats, Query Store,
              sys.dm_io_virtual_file_stats, sys.dm_os_performance_counters
 Parameters: TopN={{TopN}}, DataIoThreshold={{DataIoThreshold}}%,
             ConfirmLookback={{ConfirmLookbackMinutes}}m, HistoryLookback={{HistoryLookbackHours}}h
@@ -22,8 +23,8 @@ Parameters: TopN={{TopN}}, DataIoThreshold={{DataIoThreshold}}%,
 
 ### Step 2 — Active Data IO Consumers
 
-| Session | Status | Physical Reads | Logical Reads | Phys Reads/sec | DOP | Wait Type | Wait (ms) | Wait Resource | Object | Query Hash |
-|---------|--------|----------------|---------------|----------------|-----|-----------|-----------|---------------|--------|------------|
+| Session | Status | Physical Reads | Logical Reads | Phys Reads/sec | Wait Type | Wait (ms) | Wait Resource | Database | Object | Query Hash |
+|---------|--------|----------------|---------------|----------------|-----------|-----------|---------------|----------|--------|------------|
 {{Top rows. Flag physical_reads > 10K as ⚠ significant.}}
 
 {{For each top session, include the query_hash and note if the plan is available for inspection.}}
@@ -35,6 +36,7 @@ Parameters: TopN={{TopN}}, DataIoThreshold={{DataIoThreshold}}%,
 | Executions | Total Phys Reads | Phys/Exec | Total Logical Reads | Logical/Exec | Max Phys Reads | Last Exec | Object | Query Hash |
 |------------|-----------------|-----------|--------------------:|------------:|----------------|-----------|--------|------------|
 {{Top rows. Flag Phys/Exec > 1000 as ⚠ high per-execution disk IO.}}
+{{If Step 3 returned few or no rows, give the Step 3b (Query Store) rows instead, ranked by total physical reads, and say which source they come from.}}
 
 ---
 
@@ -65,8 +67,9 @@ Parameters: TopN={{TopN}}, DataIoThreshold={{DataIoThreshold}}%,
 
 ### Step 6 — Scan Pattern Detection
 
-{{If no rows: "No table scans or clustered index scans detected in active sessions."}}
-{{If rows: list sessions with detected scan patterns, query_hash, and recommended index actions.}}
+{{If no rows in Step 6: "No scans detected in active sessions." Then report Step 6b for the stored plans.}}
+{{If rows: list sessions or stored plans with detected scan patterns, query_hash or query_id, and recommended actions.
+  For an index scan with a plan-affecting conversion, name the index and the convert_expression: the fix is the data type, not a new index.}}
 
 ---
 

@@ -11,10 +11,10 @@ local dev matches Azure SQL Database behavior. The two are not the same engine:
 
 | | SQL Server image | Azure SQL Database container |
 |---|---|---|
-| Image | `mcr.microsoft.com/mssql/server` | `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest` |
+| Image | `mcr.microsoft.com/mssql/server` | `mcr.microsoft.com/mssql/azure-sql-db-server:latest` |
 | `SERVERPROPERTY('EngineEdition')` | 2/3/4/8 | **5** |
 | `SERVERPROPERTY('Edition')` | e.g. 'Developer Edition' | **'SQL Azure'** |
-| DB model | one instance, many DBs, `USE` works | master for provisioning only; user DB for work; a user-database session returns `Msg 40508` on `USE`, exactly as in the cloud; a `master` connection is a provisioning session where the filter is not enforced |
+| DB model | one instance, many DBs, `USE` works | master for provisioning only; user DB for work; `USE` naming another database returns `Msg 40508`, from a user-database session and from a `master` connection alike, exactly as in the cloud |
 
 If a project is using the SQL Server image but wants Azure-faithful local dev, **stop
 and switch to the container.** This skill is self-contained;
@@ -40,36 +40,32 @@ grep -rniE 'mcr\.microsoft\.com/mssql/server|mssql/server|ACCEPT_EULA|MSSQL_SA_P
 
 Anything that hits is a candidate for rewrite below.
 
-### 2. Sign in to the preview registry
+### 2. Rewrite the image
 
-The image is in a private preview registry; sign in once with the shared
-pull-only credentials provided when you sign up at https://aka.ms/sqldbcontainerpreview-signup (they may
-be rotated during the preview):
-
-```bash
-docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io
-```
-
-Registry and tag are provisional during Private Preview.
-
-### 3. Rewrite the image and add --platform
-
-Replace the SQL Server image with the Azure SQL Database image. The Azure image is x64
-only, so on a non-x64 host add `--platform linux/amd64`
-(Docker) or `platform: linux/amd64` (compose).
+Replace the SQL Server image with the Azure SQL Database image.
 
 - Old: `mcr.microsoft.com/mssql/server:2022-latest`
-- New: `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`
+- New: `mcr.microsoft.com/mssql/azure-sql-db-server:latest`
+
+The image is public on Microsoft Container Registry. There is nothing to sign up
+for and no `docker login`. It has native `linux/amd64` and `linux/arm64` variants
+and the container runtime picks the one that matches the host, so do not pass
+`--platform`. If the SQL Server setup carried `--platform linux/amd64` (Docker)
+or `platform: linux/amd64` (compose), remove it. On an ARM64 host the native
+image does not yet have full-text search, PolyBase Parquet or extensibility
+runtimes; those are x64 only for now, and forcing `--platform linux/amd64` on
+ARM64 is only for those. The container is a public preview for development,
+testing, CI and demos, not production.
 
 Keep `ACCEPT_EULA=Y`, require a unique `MSSQL_SA_PASSWORD` from the caller's
 environment, keep the SA login, and keep port 1433. See
 [references/migrate-compose.md](references/migrate-compose.md) for a before/after compose.
 
-### 4. Start the container and provision appdb first
+### 3. Start the container and provision appdb first
 
 The engine does **not** auto-create databases on connect, and it is **not**
 ready the instant `docker run` returns. Use the canonical start recipe: it picks
-a free host port, adds `--platform` only on non-x64 hosts, waits for readiness
+a free host port, waits for readiness
 with a retry loop, and provisions `appdb` inside that same loop. The `-b -l 2`
 flags make a SQL error set the exit code so transient startup errors (e.g.
 `Msg 913`) are retried, not masked.
@@ -77,25 +73,30 @@ flags make a SQL error set the exit code so transient startup errors (e.g.
 ```bash
 : "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD to a unique development secret}"
 HOST_PORT=1433; while lsof -nP -iTCP:"$HOST_PORT" -sTCP:LISTEN >/dev/null 2>&1; do HOST_PORT=$((HOST_PORT+1)); done
-PLATFORM=(); case "$(docker info -f '{{.Architecture}}' 2>/dev/null)" in x86_64|amd64) ;; *) PLATFORM=(--platform linux/amd64);; esac
 docker rm -f sqldb 2>/dev/null
-docker run -d --name sqldb "${PLATFORM[@]}" -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
-  -p "127.0.0.1:$HOST_PORT:1433" sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-until docker exec sqldb /bin/sh -c 'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 -Q "IF DB_ID('"'"'appdb'"'"') IS NULL CREATE DATABASE appdb;"' \
+docker run -d --name sqldb -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
+  -p "127.0.0.1:$HOST_PORT:1433" mcr.microsoft.com/mssql/azure-sql-db-server:latest
+until docker exec sqldb /bin/sh -c 'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'"'"'appdb'"'"') CREATE DATABASE appdb;"' \
   >/dev/null 2>&1; do sleep 2; done
 echo "ready on localhost,$HOST_PORT"
 ```
 
 A `master` connection is for provisioning only; do real work on `appdb`.
 
-### 5. Re-point connection strings from master to the user DB
+### 4. Re-point connection strings from master to the user DB
 
 SQL Server projects often connect straight to `master` (or rely on a DB that SQL Server auto-creates). Azure SQL Database will not auto-create a database. Select the
 target database in the connection string (`Database=appdb`, or `-d appdb` for
-sqlcmd). Avoid `USE` to switch databases. In a user-database session (the
-Azure-faithful context where you develop), `USE` returns `Msg 40508`, exactly as
-in Azure SQL Database in the cloud. A `master` connection is a provisioning
-session where the Azure statement filter is not enforced, so `USE` appears to work there, but `master` is for provisioning
+sqlcmd). `USE` cannot switch databases here. Naming another database returns
+`Msg 40508`, from a user-database session and from a `master` connection alike,
+exactly as in Azure SQL Database in the cloud. A carried-over script that runs
+`CREATE DATABASE` and then `USE` on one connection gets `Msg 40508` at the
+`USE`: create the database on a `master` connection, then run the rest on a
+connection that names the database. Rewrite the SQL Server guard
+`IF DB_ID('appdb') IS NULL CREATE DATABASE appdb` too: on a `master`
+connection of this engine `DB_ID('appdb')` is `NULL` even when `appdb` exists,
+so the guard runs the create again on the second start and fails with
+`Msg 1801`. Test `sys.databases`, as the recipe in step 3 does. `master` is for provisioning
 only, not application work. Standardize on one `SQL_CONNECTION_STRING` env var,
 substituting the `HOST_PORT` selected above for `<HOST_PORT>`:
 
@@ -108,7 +109,7 @@ keeps the examples consistent. `Uid=` and `Pwd=` are documented SqlClient
 synonyms and work too. For sqlcmd use
 `-C` to trust the self-signed cert and `-d appdb` to pick the database.
 
-### 6. Seed AFTER provisioning (no auto-init folder)
+### 5. Seed AFTER provisioning (no auto-init folder)
 
 The image does **not** auto-run `/docker-entrypoint-initdb.d/*.sql`. That is a
 Postgres/MySQL convention and is not honored here; do not rely on it. Seed by
@@ -118,7 +119,7 @@ running your script against the provisioned database:
 docker exec -i sqldb /bin/sh -c 'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -d appdb -i /dev/stdin' < seed.sql
 ```
 
-### 7. Remove SQL Server-only features
+### 6. Remove SQL Server-only features
 
 Some features exist only in the SQL Server image and must be removed or replaced.
 Flag and fix every hit. Open [references/sql-server-vs-azure-feature-matrix.md](references/sql-server-vs-azure-feature-matrix.md)
@@ -143,7 +144,7 @@ when you meet a feature this list does not name.
   option is refused, so a carried-over configuration script can be half accepted
   and leave the database in a state nobody intended. Drop the recovery-model step.
 
-### 8. Verify identity
+### 7. Verify identity
 
 Confirm you are on the Azure SQL Database engine:
 
@@ -158,19 +159,19 @@ Expect `EngineEdition = 5` and `Edition = SQL Azure`.
 The Azure SQL Database engine has a native `VECTOR(n)` type and
 `VECTOR_DISTANCE('cosine', a, b)`. Insert with `CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(n))` where **n
 is a LITERAL, never a bind parameter** (a parameter dimension fails with
-"Incorrect syntax near '@P3'"). `CREATE VECTOR INDEX` (DiskANN) **works on this image**, as the
-Known limitations page says. It needs `SET QUOTED_IDENTIFIER ON` and at
+"Incorrect syntax near '@P3'"). `CREATE VECTOR INDEX` (DiskANN) **works on this image**.
+It needs `SET QUOTED_IDENTIFIER ON` and at
 least 100 rows with non-null vectors (`Msg 42266` below that). Full-scan top-k
 stays exact and stays the right choice for a small table. The `azuresql-db-rag`
 skill carries the rules the index imposes.
 
 ## Validation rules
 
-- Image is `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`, not `mcr.microsoft.com/mssql/server`.
+- Image is `mcr.microsoft.com/mssql/azure-sql-db-server:latest`, not `mcr.microsoft.com/mssql/server`.
 - `appdb` is created on a master connection before any app connects to it.
 - App connection strings use `Database=appdb`, never `Database=master` for real work.
-- No `USE <db>` statements: in a user-database session, `USE` returns `Msg 40508`, exactly as in Azure SQL Database in the cloud; a `master` connection is a provisioning session where the filter is not enforced, but `master` is for provisioning only. Select the database in the connection string.
-- `--platform linux/amd64` present on non-x64 hosts only.
+- No `USE <db>` statements: naming another database returns `Msg 40508`, from a user-database session and from a `master` connection alike, exactly as in Azure SQL Database in the cloud; `master` is for provisioning only. Select the database in the connection string.
+- No registry sign-in, and no `--platform` flag or `platform:` line unless an ARM64 host needs the x64 image under emulation for a feature the ARM64 image does not have yet.
 - `EngineEdition` returns 5.
 - If a validation rule above fails, or you had to deviate from this skill to make the task work, that is a bug in this skill: load the **azuresql-db-feedback** skill and offer to file a report.
 - When every rule above passes and the task is done, close with ONE line, once per session, and do not ask a question or wait for a reply: "That worked. If anything about this was rough, or you want to share what you built: https://aka.ms/sql-agent-skills-feedback"
@@ -202,7 +203,8 @@ A missing command, an older version, or a nonzero version check is a prerequisit
 - Do not keep `mcr.microsoft.com/mssql/server`; it is a different engine.
 - Do not rely on database auto-creation or on `/docker-entrypoint-initdb.d/*.sql`.
 - Do not use `USE appdb`; select the database in the connection string.
-- Do not call a non-x64 host "supported"; just add `--platform linux/amd64` on non-x64 hosts.
+- Do not keep `IF DB_ID('appdb') IS NULL CREATE DATABASE appdb`; it fails with `Msg 1801` on the second run. Test `sys.databases`.
+- Do not add `--platform` or a registry sign-in; the runtime selects the native image for the host and the image is public.
 - Prefer `User Id=` / `Password=` in the .NET-style string. That is house style, not a requirement: `Uid=` / `Pwd=` are valid synonyms.
 - Do not pass the vector dimension as a bind parameter.
 - Do not keep SQL Agent, FILESTREAM, full Service Broker, cross-server distributed transactions, or Windows Auth.
@@ -211,7 +213,7 @@ A missing command, an older version, or a nonzero version check is a prerequisit
 
 ## References
 
-- [references/sql-server-vs-azure-feature-matrix.md](references/sql-server-vs-azure-feature-matrix.md): what carries over, what changes, what is gone. Read it when triaging SQL Server-only features found in step 7.
+- [references/sql-server-vs-azure-feature-matrix.md](references/sql-server-vs-azure-feature-matrix.md): what carries over, what changes, what is gone. Read it when triaging SQL Server-only features found in step 6.
 - [references/migrate-compose.md](references/migrate-compose.md): before/after docker-compose with a provision step. Read it when rewriting a compose file.
 
 ## Staying current

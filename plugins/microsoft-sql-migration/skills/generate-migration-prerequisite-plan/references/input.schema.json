@@ -4,7 +4,6 @@
   "title": "Migration prerequisite plan input",
   "type": "object",
   "required": [
-    "schemaVersion",
     "mode",
     "requestedOutput"
   ],
@@ -312,6 +311,13 @@
           "enum": [
             "CONFIRMED",
             "MISSING",
+            "UNKNOWN"
+          ]
+        },
+        "mi_link_mode": {
+          "enum": [
+            "SINGLE_DATABASE",
+            "MULTI_DATABASE",
             "UNKNOWN"
           ]
         },
@@ -703,8 +709,6 @@
         "metadata": {
           "type": "object",
           "required": [
-            "knowledgeBaseVersion",
-            "decisionRulesVersion",
             "evaluatedAt",
             "recommendationStatus",
             "confidence"
@@ -930,8 +934,6 @@
         "recommendationStatus",
         "confidence",
         "controlPlane",
-        "knowledgeBaseVersion",
-        "decisionRulesVersion",
         "evaluatedAt"
       ],
       "description": "The flattened shape emitted by the Advisor's regression mirror and used by its golden scenarios. It carries the same decisions under different key names, so a plan can be built from a replayed scenario as well as from a live session.",
@@ -998,12 +1000,12 @@
         "knowledgeBaseVersion": {
           "type": "string",
           "minLength": 1,
-          "description": "Which knowledge base line produced the recommendation. The mirror stands in for the Advisor, so a plan built from it carries the same provenance a plan built from the canonical shape carries."
+          "description": "Optional provenance from a legacy Advisor handoff. Copy the supplied value to metadata.sourceAdvisor."
         },
         "decisionRulesVersion": {
           "type": "string",
           "minLength": 1,
-          "description": "Which decision-rules line produced it. Same reason as knowledgeBaseVersion: provenance the plan is obliged to echo cannot be optional on the shape that supplies it."
+          "description": "Optional provenance from a legacy Advisor handoff. Copy the supplied value to metadata.sourceAdvisor."
         },
         "evaluatedAt": {
           "type": "string",

@@ -62,7 +62,7 @@ docker run -d --name sqldb \
   -e "MSSQL_AAD_CERTIFICATE_FILE_PATH=/var/opt/mssql/mssql-entra-id.pfx" \
   -v /path/to/mssql-entra-id.pfx:/var/opt/mssql/mssql-entra-id.pfx:ro \
   -p "127.0.0.1:${HOST_PORT:-1433}:1433" \
-  sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
+  mcr.microsoft.com/mssql/azure-sql-db-server:latest
 ```
 
 With optional admin bootstrap, add:
@@ -86,7 +86,8 @@ ALTER ROLE db_datawriter ADD MEMBER [my-app-identity];
 ```
 
 For a server-scoped login (server admin path), run on a **master** connection.
-It is server-scope; on a user-db session you would hit Msg 40508:
+It is server-scope; `CREATE LOGIN ... WITH PASSWORD` from a user-database connection
+fails with `Msg 5001` ("User must be in the master database"):
 
 ```sql
 CREATE LOGIN [user@contoso.com]
@@ -108,11 +109,16 @@ Expect no matches.
 
 2. Functional check: on a **master** connection as `sa`, run
 `CREATE LOGIN [some-principal] FROM EXTERNAL PROVIDER;` and **read the message text,
-not only the number**. On a container with no `MSSQL_AAD_*` configuration at all, image
-tag `18.0.226_4_147` fails the statement with **Msg 33134** and the detail `'Unable to
-query Azure AD certificate from local cert store.'`, which names the missing certificate,
-and build `18.0.310.0_253` ends the session instead (**Msg 596**, "Cannot continue the
-execution because the session is in the kill state"). Once Entra is configured, the
+not only the number**. On a container with no `MSSQL_AAD_*` configuration at all, the
+public preview image fails the statement with **Msg 33159**, "Principal '...' could not be
+created. Only connections established with Active Directory accounts can create other
+Active Directory users.", and keeps the session open. That text is about the session and
+not about the configuration: the statement has to come from a connection that signed in
+with Microsoft Entra ID. Private preview image tag `18.0.226_4_147` failed the statement
+with **Msg 33134** and the detail `'Unable to query Azure AD certificate from local cert
+store.'`, which names the missing certificate, and private preview build `18.0.310.0_253`
+ended the session instead (**Msg 596**, "Cannot continue the execution because the
+session is in the kill state"). On those builds, once Entra is configured, the
 same statement resolves the principal or fails naming the principal rather than the
 cert store. The number alone does not tell the two states apart, and 33134 does not mean
 Entra is configured; the message text does. Use a real UPN or object name when you intend

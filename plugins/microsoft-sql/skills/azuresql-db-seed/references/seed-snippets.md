@@ -5,10 +5,10 @@ container is running (named `sqldb`) and **appdb is already provisioned on a mas
 
 ```bash
 docker exec sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;"
+  -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
 ```
 
-Image is `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest` (NOT the
+Image is `mcr.microsoft.com/mssql/azure-sql-db-server:latest` (NOT the
 `mcr.microsoft.com/mssql/server` SQL Server image). Apps and drivers read `SQL_CONNECTION_STRING`:
 
 ```
@@ -205,7 +205,11 @@ docker exec sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA
 ```
 
 `-b 10000` commits in batches of 10000 rows so a very large load does not build one giant
-transaction. Load parent files before child files. `bcp` must trust the self-signed cert (`-u`);
+transaction. Load parent files before child files. `bcp` does not check a foreign key on its own:
+loaded straight into a table that has one, a row whose parent is missing goes in with exit code 0
+and the constraint is left untrusted (`is_not_trusted = 1`). The staging table above avoids that,
+because the `INSERT ... SELECT` is checked; for a direct load add `-h CHECK_CONSTRAINTS`, which
+fails the load with error 547 instead. `bcp` must trust the self-signed cert (`-u`);
 if it still cannot connect on the preview image, fall back to the driver seeders below, which use
 the same connection any app does.
 

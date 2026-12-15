@@ -6,9 +6,9 @@ description: "Use when an azuresql-db-* skill or the Azure SQL Database containe
 # Report a problem with the skills, or with the container
 
 The user should never have to assemble a bug report by hand. You are already holding what a good one needs:
-which skill you were following, what it told you to do, what you actually had to do, the image tag, the host,
-the runtime, the failing command, and the error. Your job is to turn that into a complete report and hand it
-to the user to submit.
+which skill you were following, what it told you to do, what you actually had to do, the image version, the
+host and its architecture, the runtime, the failing command, and the error. Your job is to turn that into a
+complete report and hand it to the user to submit.
 
 **Repository:** `microsoft/azure-sql-database-container` (both the container and the skills live here).
 
@@ -61,16 +61,18 @@ Only run a command if you do not already know the answer.
   This is the single most valuable field in the whole report. Without it we cannot fix the skill.
 - The prompt the user gave you.
 
-**For a container problem:** the image tag, the host OS (mapped to the exact dropdown value), the container
-runtime and version, what happened, and the commands that reproduce it. `docker logs sqldb` if the container
-is what broke.
+**For a container problem:** the image name and version (the version is in the image's `com.microsoft.version`
+label; [references/issue-fields.md](references/issue-fields.md) has the command), the host OS (mapped to the
+exact dropdown value) and its architecture (`amd64` or `arm64`), the container runtime and version, the startup
+command, the client tool and its version, what happened, and a minimal set of commands that reproduces it.
+`docker logs sqldb` if the container is what broke.
 
 ## Step 3: redaction (do this before you build anything)
 
 Strip all of the following from every field, including logs and repro steps:
 
 - The SA password (`MSSQL_SA_PASSWORD`, `-P <password>`, the `Password=` field of a connection string). Replace with `***`.
-- Registry credentials (the `docker login` username and password).
+- Credentials for any other registry or mirror that appear in a command or log. (This image is public and needs no `docker login`, so it has none of its own.)
 - Full connection strings. Keep the shape, drop the secret: `Server=localhost,1433;Database=appdb;User Id=sa;Password=***;TrustServerCertificate=true`.
 - Any customer or application data, table contents, embeddings, or paths that identify the user or their employer.
 - Access tokens of any kind.
@@ -128,7 +130,7 @@ dropdown values, and worked examples for all three templates are in
 - Do not file a skill problem on the container template, or the reverse. They are triaged by different people.
 - Do not guess a dropdown value. Leave the field out if you are unsure; an omitted dropdown renders unselected, but a wrong one misroutes triage.
 - Do not use an `aka.ms` short link to carry a prefilled report. Those links drop query strings, so every field you filled in is silently lost. Use the full `github.com` URL. (The `aka.ms` links are for humans opening an empty form: [skills feedback](https://aka.ms/sql-agent-skills-feedback), [container bug](https://aka.ms/azuresqldb-container-bug), [container feature](https://aka.ms/azuresqldb-container-feature-request).)
-- Do not open an issue for something already on the [Known limitations](https://microsoft.github.io/azure-sql-database-container/known-limitations.html) page, or already in [open issues](https://github.com/microsoft/azure-sql-database-container/issues). Point the user there instead.
+- Do not open an issue for something the [product FAQ](https://microsoft.github.io/azure-sql-dev-hub/container/faq.html#feature-availability) already lists as not included in the container or as x64 only for now, or already in [open issues](https://github.com/microsoft/azure-sql-database-container/issues). Point the user there instead.
 - Do not nag. Offer once, take no for an answer, and move on.
 
 ## References

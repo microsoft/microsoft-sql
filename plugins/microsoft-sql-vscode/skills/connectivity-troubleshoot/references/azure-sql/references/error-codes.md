@@ -25,12 +25,11 @@ neither a `CATCH` block nor, without sqlcmd's `-m-1`, a `Msg` number on the cons
 
 ## How to use this file
 
-Find the number. Read the **Sev** and **Means** columns, not the message: the message is written for
-the person who configured the server, and it names the component that refused rather than the one
-that needs changing.
+Keep the number, severity, state and full redacted provider message together. The number can
+identify the failing layer; it does not by itself prove a root cause or authorize a change.
 
-To resolve a number this file does not carry, ask the engine. Microsoft Learn publishes this query
-as the way to read the same table these pages are generated from:
+To resolve an unfamiliar number, look it up in Microsoft Learn or, if a suitable read-only
+connection already exists, consult the engine's message catalog:
 
 ```sql
 SELECT message_id AS Error,
@@ -45,13 +44,14 @@ ORDER BY message_id;
 A `Sev` of `not sourced` means the message text came from a product page that prints no severity and
 the number was not in the error number tables. Do not fill one in from memory; run the query above.
 
-Numbers marked **retry** are documented transient faults. Everything else is a configuration or
-credential problem, and retrying it just fails more slowly.
+Use bounded retry for classified transient faults, not every connection error. Interpret the
+complete provider message and failure stage. Any access, firewall or principal change below
+is a proposal requiring separate, explicit approval; do not apply it to diagnose a failure.
 
 The index is deliberately wider than the skill. Everything that rejects a connection **before the
 login is evaluated** is answered here. `18456`, `4060` and `40613` sit the other side of that line
 and are indexed only so a number can be identified and then routed, `18456` and `4060` to
-`entra-id-auth` and `40613` to `connect-to-azure-sql`. Identification, not doctrine.
+`authentication-diagnostics` and `40613` to `connect-to-azure-sql`. Identification, not doctrine.
 
 ## Network and gateway: nothing reached the login
 
@@ -109,14 +109,14 @@ private endpoint.
 ## Authentication: the login was rejected
 
 Past that line, apart from `40532` and `40531`. `18456` and `4060` are here to be recognised and
-handed to `entra-id-auth`, which owns logins, database users and identities. Their Fix column
-records what that skill will do, so the number can be told apart from `40532`.
+handed to `authentication-diagnostics`; only use Entra-specific checks after establishing
+the authentication method.
 
 | Number | Sev | Message text | Means | Fix |
 |---|---|---|---|---|
-| `18456` | 14 | `Login failed for user '%.*ls'.%.*ls%.*ls` | The login does not exist, is disabled, or the password is wrong | Confirm the login exists in `sys.sql_logins` and is not disabled, then the password |
-| `18456` with `<token-identified principal>` | 14 | `Login failed for user '<token-identified principal>'.` | A Microsoft Entra token was presented and accepted, but no matching principal exists in the database | Create the database user for that identity. Route to `entra-id-auth` |
-| `4060` | 11 | `Cannot open database "%.*ls" requested by the login. The login failed.` | The login is valid; it has no user in the database it asked for, or the database name is wrong | Create the database user, or correct the database name |
+| `18456` | 14 | `Login failed for user '%.*ls'.%.*ls%.*ls` | Login refused; provider and cause not established | Verify authentication method, state and database |
+| `18456` with `<token-identified principal>` | 14 | `Login failed for user '<token-identified principal>'.` | Token-based login was attempted | Confirm app identity, tenant, token audience and database principal; never request the token itself |
+| `4060` | 11 | `Cannot open database "%.*ls" requested by the login. The login failed.` | Requested database could not be opened | Verify database name, availability and access; no grant is implied |
 | `40532` | 11 | `Cannot open server "%.*ls" requested by the login. The login failed.` | The gateway rejected the login before any database was reached | Check the server name and the login format the client sends |
 | `40531` | 11 | `Server name cannot be determined. It must appear as the first segment of the server's dns name (servername.%.*ls). Some libraries do not send the server name, in which case the server name must be included as part of the user name (username@servername). In addition, if both formats are used, the server names must match.` | The gateway could not work out which server the login was for | Send `username@servername`, or correct the first DNS segment |
 | `40608` | 10 | `This session has been assigned a tracing ID of '%.*ls'. Provide this tracing ID to customer support when you need assistance.` | The tracing ID that arrives appended to a login failure. Severity 10, so it is informational, not the error | Quote it in a support case, do not diagnose from it |
@@ -145,7 +145,7 @@ before the first retry, growing exponentially to a maximum of 60 seconds.
 
 | Number | Sev | Message text | Means |
 |---|---|---|---|
-| `40613` | 17 | `Database '%.*ls' on server '%.*ls' is not currently available. Please retry the connection later. If the problem persists, contact customer support, and provide them the session tracing ID of '%.*ls'.` | The database is resuming, is reconfiguring, or already has a dedicated administrator connection. On a paused serverless database this is the documented response to the first connection attempt. Identification only: the retry doctrine that answers it is `connect-to-azure-sql`'s, and a 40613 that survives a retry on a database that is neither serverless nor free is the dedicated administrator connection instead |
+| `40613` | 17 | Database is not currently available | Possible serverless resume or reconfiguration. Retry with bounds, then inspect service state and the full message; a persistent error alone does not establish a cause |
 | `40197` | not sourced | `The service has encountered an error processing your request. Please try again. Error code %d.` | A failover or upgrade. The embedded code (40020, 40143, 40166, 40540 are examples) is the detail worth logging |
 | `40501` | not sourced | `The service is currently busy. Retry the request after 10 seconds. Incident ID: %ls. Code: %d.` | Engine throttling, meaning resource limits are being exceeded |
 | `49918` | not sourced | `Cannot process request. Not enough resources to process request. The service is currently busy. Please retry the request later.` | Control plane is out of capacity for the request |

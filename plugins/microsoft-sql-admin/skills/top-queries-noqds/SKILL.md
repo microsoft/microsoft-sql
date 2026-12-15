@@ -56,8 +56,8 @@ This skill orchestrates a three-step investigation:
 |-----------|---------|-------------|
 | TopN | 10 | Number of top queries to return in each step |
 | HistoryLookbackHours | 12 | Lookback window (hours) for plan cache history queries |
-| MinExecutionCount | 10 | Minimum execution count for a plan to appear in historical results |
-| MinTotalWorkerTimeUs | 1000000 | Minimum cumulative `total_worker_time` (microseconds) for Step 2b (default = 1 second) |
+| MinExecutionCount | 10 | Step 2b keeps a statement (its cached plans added up) with at least this many executions, or with at least `MinTotalWorkerTimeUs` of CPU |
+| MinTotalWorkerTimeUs | 1000000 | Step 2b keeps a statement with at least this cumulative `total_worker_time` (microseconds; default = 1 second), or with at least `MinExecutionCount` executions |
 | MinPlanCount | 2 | Minimum distinct plan count for multi-plan detection in Step 3 |
 
 ## Investigation Workflow
@@ -90,7 +90,12 @@ This captures what is running **right now** — if the expensive query already f
 > **Query:** See [references/queries.md#step-2a-active-top-cpu-consumers--live-requests](references/queries.md#step-2a-active-top-cpu-consumers--live-requests)
 
 **Interpreting results:**
-- `cpu_time_ms` → total CPU consumed by this request so far. The primary sort metric.
+- `cpu_time_ms` → total CPU consumed by this request so far. The primary sort metric. It is
+  cumulative for the whole request, so a batch that loops and waits (`WAITFOR`) between short
+  statements passes busy requests while idle: such a row has a non-CPU `wait_type`, an
+  `elapsed_time_ms` far above its CPU and, while it waits, a NULL `query_hash`. It is not a
+  current CPU consumer.
+- `database_name`, `host_name`, `program_name` → whose request it is. The view is server-wide.
 - `dop > 1` → query is using parallelism. Check if DOP is appropriate for the workload.
 - `logical_reads` → pages touched in memory. Very high values indicate scan-heavy queries.
 - `physical_reads > 0` → data being read from disk, not just CPU-bound.
@@ -155,7 +160,7 @@ parameter sniffing, statistics staleness, or SET option differences.
 |---------|----------------|
 | `plan_count >= 2` with large `worst/best` gap | Parameter sniffing — compare plans for different parameter values. Check if `OPTION (RECOMPILE)` or `OPTIMIZE FOR UNKNOWN` helps |
 | `plan_count >= 2` on a stored procedure | Classic parameter sniffing scenario — consider adding `WITH RECOMPILE`, plan guides, or splitting the proc by parameter patterns |
-| `plan_count >= 2` with similar `worst/best` | SET option differences (e.g., `ANSI_NULLS`, `QUOTED_IDENTIFIER`) across connections — check application connection strings |
+| `plan_count >= 2` with similar `worst/best` | SET option differences across connections (e.g., `ARITHABORT`, `CONCAT_NULL_YIELDS_NULL`, `DATEFORMAT`, `DATEFIRST`, `LANGUAGE`; `ANSI_NULLS` and `QUOTED_IDENTIFIER` only for ad hoc and prepared statements, because a procedure keeps the values it was created with) — check application connection strings |
 | Many queries with multiple plans | Systemic issue — check if statistics are stale (`DBCC SHOW_STATISTICS`), auto-stats is enabled, or CE model changed |
 | No rows returned | No plan instability detected — if performance is still poor, focus on Step 2b results |
 
@@ -183,8 +188,8 @@ Parameters: TopN={{TopN}}, HistoryLookback={{HistoryLookbackHours}}h,
 
 ### Step 2a — Active Top CPU Consumers
 
-| Session | Status | CPU (ms) | Elapsed (ms) | Logical Reads | Phys Reads | DOP | Wait Type | Query Hash | Object |
-|---------|--------|----------|--------------|---------------|------------|-----|-----------|------------|--------|
+| Session | Database | Host | Status | CPU (ms) | Elapsed (ms) | Logical Reads | Phys Reads | DOP | Wait Type | Query Hash | Object |
+|---------|----------|------|--------|----------|--------------|---------------|------------|-----|-----------|------------|--------|
 {{Top rows. Flag cpu_time_ms > 5000 as ⚠ significant.}}
 
 ---
@@ -192,7 +197,7 @@ Parameters: TopN={{TopN}}, HistoryLookback={{HistoryLookbackHours}}h,
 ### Step 2b — Historical Top CPU Consumers (Plan Cache)
 
 | Query Hash | Plans | Executions | Total CPU (ms) | Avg CPU/Exec (ms) | Max CPU (ms) | Logical Reads/Exec | Last Exec | Object |
-|------------|------------|----------------|--------------------|--------------|--------------------|-----------|--------|
+|------------|-------|------------|----------------|-------------------|--------------|--------------------|-----------|--------|
 {{Top rows. Flag avg_cpu_ms_per_exec > 1000 as ⚠ expensive.}}
 
 ---
@@ -250,7 +255,7 @@ Next steps:
 2. Check if statistics are current: `DBCC SHOW_STATISTICS` on the tables involved
 3. For stored procedures: test with `OPTION (RECOMPILE)` to confirm parameter sniffing
 4. Consider `OPTIMIZE FOR UNKNOWN`, plan guides, or splitting the procedure by parameter patterns
-5. Check for SET option differences across connections (`ANSI_NULLS`, `QUOTED_IDENTIFIER`)
+5. Check for SET option differences across connections (`ARITHABORT`, `CONCAT_NULL_YIELDS_NULL`, `DATEFORMAT`, `DATEFIRST`, `LANGUAGE`; for ad hoc and prepared statements also `ANSI_NULLS` and `QUOTED_IDENTIFIER`)
 
 ### No active pressure but historical high CPU (Step 2a empty, Step 2b has results)
 

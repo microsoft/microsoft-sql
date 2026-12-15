@@ -20,7 +20,9 @@ Use this skill for a comprehensive configuration and feature review of the curre
 
 ## Workflow
 
-1. Connect to the requested database. If none is named, retain the current database.
+1. Use an existing authorized connection to the requested database and verify `DB_NAME()`.
+   If none is named, retain the current database. Prefer the host's connected SQL tools,
+   including native SSMS or VS Code MSSQL tools, when they can execute the review.
 2. Load and execute
    [references/platform-and-database-properties.md](references/platform-and-database-properties.md).
    Stop when the platform is unsupported.
@@ -43,12 +45,17 @@ Use this skill for a comprehensive configuration and feature review of the curre
 
 ## Required tool behavior
 
-- Use the read-query execution tool exposed by the connected SQL provider. Prefer the SQL Tools MCP
-  server that ships with the `microsoft-sql-admin` plugin (`mssql_execute_query`); otherwise another
-  SQL tool the host provides, or
-  [`sqlcmd`](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-utility) from a terminal. If the
-  SQL Tools MCP server is not connected or lists no connections, follow the `sql-tools-mcp-setup`
-  skill, which asks before installing or configuring anything.
-- Execute queries exactly from the references after applying their platform and metadata guards.
+- Use the connected provider's read-query tool: native IDE SQL tools, SQL Tools MCP
+  (`mssql_execute_query`), or an already configured
+  [`sqlcmd`](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-utility). Use `sql-tools-mcp-setup`
+  only when no usable SQL connection/tool is available; it asks before installation/configuration.
+- If a provider exposes only another database on the same SQL Server/Managed Instance, use its
+  database selector when available. Otherwise static target-qualified catalog reads may collect
+  evidence, with identifiers correctly quoted and database filters naming the requested database.
+  Preserve platform/version guards and label probes that cannot run in that context `Unavailable`.
+  Do not mistake `DB_NAME()`/`DB_ID()` from the provider's default database for the requested one,
+  or bypass a read-only refusal with `USE` or database-qualified dynamic execution.
+- Use the reference queries with their platform and metadata guards, applying only the target
+  qualification described above when the connection cannot select the requested database.
 - Do not replace a failed query with an unguarded approximation.
 - Preserve permission failures as `Unavailable - insufficient permission`.

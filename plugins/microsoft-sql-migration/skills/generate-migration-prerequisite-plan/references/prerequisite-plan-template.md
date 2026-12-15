@@ -1,6 +1,6 @@
 > **Migration prerequisite plan — `<path title>`**
 > **`<overallStatus>`** · `<blockingMissing>` blocker(s) missing · `<blockingUnknown>` blocker(s) unknown · `<blockingReported>` blocker(s) reported
-> Prerequisite KB **`<version>`** · path **`<pathId>`** · target **`<targetVariant>`** · evaluated **`<timestamp>`**
+> Path **`<pathId>`** · target **`<targetVariant>`** · evaluated **`<timestamp>`**
 
 `<one sentence explaining the readiness verdict without selecting or changing the migration path>`
 
@@ -18,8 +18,9 @@ the JSON, which invariant 11 forbids.
 
 **When `overallStatus` is `unresolved_path`, render this instead of everything below and stop:**
 
-> **Migration prerequisite plan — not resolved**
-> `<unresolvedReason>`
+> **Migration path selection**
+> **Status** `unresolved_path`
+> **Reason** `<unresolvedReason>`
 >
 > | Closest catalog paths | Target | Method |
 > | --- | --- | --- |

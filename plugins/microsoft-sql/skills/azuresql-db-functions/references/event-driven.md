@@ -99,6 +99,8 @@ trigger's output like CES's CloudEvents payload.
   party, local, no cloud.
 - **Production streaming to Event Hubs (AMQP or its Kafka-facade consumers):**
   CES, once deployed to Azure SQL DB/MI. Cloud only.
-- **Full before/after change capture locally (audit/replication fidelity):** CDC
+- **Full before/after change capture (audit/replication fidelity):** CDC
   + the Debezium SQL Server connector into a local Kafka - heavier, but gives
-  before/after images the trigger does not. Out of scope for this skill.
+  before/after images the trigger does not. Change Data Capture is not included
+  in the container (the product FAQ's list), so do not build this on the
+  container. Out of scope for this skill.

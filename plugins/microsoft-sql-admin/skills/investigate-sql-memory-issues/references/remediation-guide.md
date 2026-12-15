@@ -14,7 +14,7 @@ State: **"Memory grant starvation — queries cannot obtain memory grants and ar
 Next steps:
 1. Identify the top grant consumers from Steps 3, 6, and 7 — these are monopolizing the grant pool
 2. For over-granted queries: add `OPTION (MAX_GRANT_PERCENT = N)` to limit individual grants
-3. Update statistics on tables used by top consumers — stale statistics cause cardinality overestimates and inflated grants
+3. Update statistics on tables used by top consumers — stale statistics cause cardinality overestimates and inflated grants. When the row estimate is already right, look at row width: variable-length columns are sized at half their declared length, so `varchar(4000)` or `nvarchar(2000)` columns carried through a sort or hash inflate the grant with perfect statistics. Sort fewer wide columns (join back for them afterwards) or right-size the declared lengths
 4. Add appropriate indexes to reduce sort/hash memory requirements
 5. On Azure SQL: consider temporarily scaling up the SLO to increase available memory
 6. On SQL Server: review `max server memory` and Resource Governor resource pool settings
@@ -89,6 +89,6 @@ State: **"No current memory pressure, but the workload includes queries with lar
 
 Next steps:
 1. Proactively tune the top grant consumers identified in Steps 6–7
-2. Add `OPTION (MAX_GRANT_PERCENT = N)` to queries with consistently over-sized grants
-3. Update statistics and indexes for queries with spills
+2. Check the database compatibility level before adding hints: at 150+ (row mode; 140+ for batch mode) memory grant feedback corrects a repeated over- or under-grant by itself, so a grant that is wrong on every run points at a lower level. Otherwise add `OPTION (MAX_GRANT_PERCENT = N)` to queries with consistently over-sized grants
+3. Update statistics and indexes for queries with spills. For a spill right after a table variable is loaded (estimated at one row below compatibility level 150): raise the compatibility level, use a temporary table, or add `OPTION (RECOMPILE)` to the statement that reads it
 4. Monitor with periodic checks during peak load

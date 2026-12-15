@@ -33,6 +33,10 @@ Use this skill when the user asks about deadlocks, deadlock reports, or deadlock
 
 ## SQL Queries
 
+The deadlock queries use XML methods that require `QUOTED_IDENTIFIER ON`. With
+ODBC `sqlcmd`, include `-I` when opening the connection. Go `sqlcmd` enables
+this setting by default. [sqlcmd query options](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-utility#query-execution-options)
+
 ### Get Deadlock Reports (Server-wide)
 ```sql
 SELECT
@@ -66,4 +70,4 @@ ORDER BY [Date] DESC;
 - Deadlock reports can be very long and difficult to read.
 - Provide a **list** of the deadlock reports found and **summarize each** in 30 words or less.
 - Conclude by offering to provide more details on any specific deadlock report.
-- Unless the user specifies, default to the **current database** scope.
+- Unless the user specifies, default to the **current database** scope. `DB_ID()` is the database you are connected to: when the user names another database, set `@dbid = DB_ID(N'<database>')` (check that it is not `NULL`) or connect to that database, and say which database the list covers. For a question about the server or an application, use the server-wide query.

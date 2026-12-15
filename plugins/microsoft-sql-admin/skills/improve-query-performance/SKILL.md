@@ -61,8 +61,12 @@ Do not infer the chosen access path from query syntax alone. Some conversions,
 including date extraction from supported datetime types, can produce an optimizer
 range seek. A half-open range is a useful candidate, but confirm the data type,
 access and residual predicates, rows read, and matching plan before saying the
-original must scan or the rewrite is faster. Without that evidence, label it a
-hypothesis and avoid universal rules about functions on indexed columns.
+original must scan or the rewrite is faster. Rows read are `ActualRowsRead` on
+the seek or scan operator of an actual plan. An estimated plan's
+`EstimatedRowsRead` is an estimate and can be off by orders of magnitude; without
+an actual plan, compare the seek predicate's range with the index's statistics
+histogram to see how much of the index a seek covers. Without that evidence,
+label it a hypothesis and avoid universal rules about functions on indexed columns.
 
 Quick triage ends with the strongest supported finding, remaining uncertainty,
 and one useful next investigation. It does not automatically rewrite the query,
@@ -81,9 +85,16 @@ asking repeatedly; reject ineligible execution even if a tool is available.
 
 If the user provides a `.sqlplan` or `.xml` file path, read that file directly.
 
-Otherwise, generate one (see the `plan-analysis` skill for details):
+Otherwise, look for existing evidence before generating a new plan (see the `plan-analysis` skill for details):
+- For actual row counts, grants or spills, use matching supplied evidence or read a
+  previously captured last actual plan with `sys.dm_exec_query_plan_stats` when
+  metadata inspection is authorized. Follow the `plan-analysis` reference
+  `references/existing-actual-plan.md` for scoped retrieval, cache/statement identity
+  and unavailable-capture handling. This read does not execute the workload.
+  Query Store compiled XML is not an actual plan; do not enable capture or rerun
+  the workload merely because runtime evidence is missing.
 - By default, get an estimated execution plan. This compiles but does not execute the workload; compilation can still require locks, permissions and statistics work. With `sqlcmd` or a verified batch-aware host, send `SET SHOWPLAN_XML ON;`, the query, and `SET SHOWPLAN_XML OFF;` in **one session**, each in its own batch separated by `GO`; the result is the showplan XML. Never send the query in a separate request on the assumption that `SHOWPLAN_XML` is still on — if the tool does not keep the session, the query would execute.
-- If the user explicitly agrees to execute the query (or you need actual runtime statistics for deeper analysis), capture the actual plan instead by running the query between `SET STATISTICS XML ON;` and `SET STATISTICS XML OFF;`. **Require explicit authorization for executing the query; reuse authorization already given for this scope**, as it will run against the database and may be long-running or resource-intensive.
+- If a new execution is needed and explicitly authorized, capture its actual plan by running the query between `SET STATISTICS XML ON;` and `SET STATISTICS XML OFF;`. **Require explicit authorization for executing the query; reuse authorization already given for this scope**, as it will run against the database and may be long-running or resource-intensive. A need for more evidence does not itself authorize execution; test a data-modifying procedure only in an explicitly authorized safe environment.
 - Keep the showplan XML for the later steps; if you have file write access, also save it as a `.sqlplan` file and tell the user the path.
 
 ### Step 3: Analyze the Plan
@@ -137,8 +148,8 @@ If the user declines, or any step fails (for example, insufficient permissions),
 
 Follow the `query-hint-tuning` skill workflow. In summary:
 
-- **Phase 1 (default — no execution):** Get the estimated plan (`SET SHOWPLAN_XML ON`) for the query with each candidate `OPTION (<hint>)` and compare `QueryPlanHash` and `StatementSubTreeCost` with the baseline to find hints that produce distinct plans. Report the best hint by estimated cost.
-- **Phase 2 (requires user permission):** Only if the user agrees to execute the query, run the baseline and each distinct-plan hint with `SET STATISTICS XML ON` to measure actual runtime metrics (elapsed time, CPU time, logical reads).
+- **Phase 1 (default — no execution):** Get the estimated plan (`SET SHOWPLAN_XML ON`) for the query with each candidate `OPTION (<hint>)` and compare `QueryPlanHash` and `StatementSubTreeCost` with the baseline to find hints that produce distinct plans (a hint that changes only the degree of parallelism or the memory grant keeps the baseline's hash but is still a distinct-plan candidate). Report the best hint by estimated cost.
+- **Phase 2 (requires user permission):** Only if the user agrees to execute the query, run the baseline and each distinct-plan candidate with `SET STATISTICS XML ON` to measure actual runtime metrics (elapsed time, CPU time, logical reads).
 
 See the `query-hint-tuning` skill for full details, hint selection guide, and report template.
 

@@ -60,8 +60,10 @@ SELECT
     SERVERPROPERTY('ProductVersion')               AS [Product Version];
 ```
 
-- **Azure SQL Database / Fabric SQL DB** (Engine Edition 5, 11, or 12) → Use the **Azure SQL variant** for Query 1
+- **Azure SQL Database / Fabric SQL DB** (Engine Edition 5 or 12) → Use the **Azure SQL variant** for Query 1
 - **SQL Server / Managed Instance** (Engine Edition 1-4 or 8) → Use the **SQL Server variant** for Query 1
+- Edition 11 identifies serverless/analytics endpoints, not Fabric SQL database.
+  Those endpoints are outside this workflow; verify product support before proceeding.
 
 Queries 2 and 3 are platform-universal and used on all platforms.
 

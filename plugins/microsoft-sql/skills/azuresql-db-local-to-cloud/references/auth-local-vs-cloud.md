@@ -69,7 +69,7 @@ hosting service (App Service, Container Apps, AKS, a VM); locally against the
 cloud it is your developer sign-in (Azure CLI / IDE login). No secret lives in
 the connection string.
 
-Cloud string:
+Cloud string for Microsoft.Data.SqlClient (the ODBC form is below):
 
 ```
 Server=your-server.database.windows.net,1433;Database=appdb;Authentication=Active Directory Default;Encrypt=true
@@ -96,8 +96,9 @@ ALTER ROLE db_datawriter ADD MEMBER [my-app-identity];
 ## Token flow, plainly
 
 1. App starts and reads `SQL_CONNECTION_STRING`.
-2. Driver sees `Authentication=Active Directory Default` and asks the Entra
-   credential chain for a token scoped to Azure SQL.
+2. SqlClient sees `Authentication=Active Directory Default` and asks the Entra
+   credential chain for a token scoped to Azure SQL. ODBC uses its own supported
+   authentication modes; it does not implement this default-credential keyword.
 3. In production the managed identity returns a token with no secret on disk;
    locally your signed-in developer credential returns one.
 4. Driver opens an encrypted connection and presents the token. The server maps
@@ -119,9 +120,19 @@ the platform identity. App logic is unchanged.
   is understood natively by `Microsoft.Data.SqlClient`; pair it with
   `Azure.Identity` so `DefaultAzureCredential` resolves managed identity or your
   developer login. Locally, the SA string needs nothing extra.
-- **Python (pyodbc)**: use the ODBC Driver 18 for SQL Server. For Entra, add
-  `Authentication=ActiveDirectoryDefault` to the ODBC connection string (driver
-  18.1+). Locally, the SA string with `TrustServerCertificate=yes` is enough.
+- **Python (pyodbc)**: use the ODBC Driver 18 for SQL Server. For a managed
+  identity in Azure, use `Authentication=ActiveDirectoryMsi`. For a
+  system-assigned identity, omit `Uid` and `Pwd`; for a user-assigned identity,
+  follow the hosting service's `UID` selection rules in the
+  [ODBC authentication documentation](https://learn.microsoft.com/sql/connect/odbc/using-azure-active-directory).
+  ODBC does **not** accept `Authentication=ActiveDirectoryDefault`; installing
+  `azure-identity` does not add that keyword. If a default credential chain is
+  required with pyodbc, acquire an Azure SQL token and pass it through the ODBC
+  `SQL_COPT_SS_ACCESS_TOKEN` connection attribute before connecting. Omit `UID`,
+  `PWD`, `Authentication` and `Trusted_Connection` in that token-based string;
+  see the access-token section of the ODBC documentation linked above. That is
+  a separate connection implementation, not a connection-string-only switch.
+  Locally, the SA string with `TrustServerCertificate=yes` is enough.
 
 ## Python (pyodbc) full example
 
@@ -138,10 +149,10 @@ Local:
 Driver={ODBC Driver 18 for SQL Server};Server=localhost,1433;Database=appdb;Uid=sa;Pwd=${MSSQL_SA_PASSWORD};TrustServerCertificate=yes
 ```
 
-Cloud:
+Cloud, with a system-assigned managed identity on the hosting service:
 
 ```
-Driver={ODBC Driver 18 for SQL Server};Server=your-server.database.windows.net,1433;Database=appdb;Authentication=ActiveDirectoryDefault;Encrypt=yes
+Driver={ODBC Driver 18 for SQL Server};Server=your-server.database.windows.net,1433;Database=appdb;Authentication=ActiveDirectoryMsi;Encrypt=yes
 ```
 
 (Note: ODBC keyword syntax uses `Uid`/`Pwd`; the application-level mssql and
@@ -179,7 +190,8 @@ finally:
 
 1. Build and test locally with the SA connection string against the container.
 2. Provision the cloud database `appdb` and create a contained user for the
-   app's Entra identity (see the SQL above).
+   app's Entra identity (see the SQL above). Deploy the schema on that admin
+   connection: with the roles above, the app's identity cannot create tables.
 3. Assign a managed identity to the hosting service and grant it the database
    roles it needs.
 4. Set `SQL_CONNECTION_STRING` in the cloud environment to the Entra string.

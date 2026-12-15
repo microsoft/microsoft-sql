@@ -13,7 +13,7 @@ is published in [`microsoft/microsoft-sql`](https://github.com/microsoft/microso
 | --- | --- |
 | `active-connections` | Use when the user asks who is connected, which sessions are idle or hold the oldest open transaction, or how connections split by login or app. |
 | `always-encrypted-columns` | Use when the user asks which plaintext columns can or should use Always Encrypted, or why a column is disqualified. |
-| `authentication-diagnostics` | Use when a login fails (18456, 'Login failed for user'), a user can't open a database, a permission is denied, or an Entra or managed identity login fails. |
+| `authentication-diagnostics` | Review server logins, database users, roles and authentication settings for security risks, or diagnose login failures (18456, 'Login failed for user'), denied database access or permissions, and Entra or managed identity sign-in failures. |
 | `backup-history-azuresql` | Use when the user asks for backup history, the latest backups or backup retention on Azure SQL Database or Fabric SQL Database. |
 | `backup-strategy-sqlserver` | Use when the user asks to review or design a SQL Server or Managed Instance backup strategy, or whether the recovery model and backup schedule meet an RPO. |
 | `blocking-root-cause-analysis` | Use when the user asks what caused blocking that already ended (yesterday's incident, intermittent lock waits) or who is behind a supplied blocking chain. |
@@ -33,9 +33,9 @@ is published in [`microsoft/microsoft-sql`](https://github.com/microsoft/microso
 | `investigate-ha-issues` | Use when an availability group has sync or failover problems. |
 | `investigate-sql-cpu-pressure` | Use when CPU is high on SQL Server or Azure SQL (alerts, throttling, SOS_SCHEDULER_YIELD waits) and the user wants the queries responsible. |
 | `investigate-sql-data-io-pressure` | Use when data-file reads are slow or heavy: PAGEIOLATCH waits, high read latency, many physical reads, Azure SQL data IO throttling. |
-| `investigate-sql-log-io-pressure` | Use when commits are slow or log writes lag: WRITELOG waits, high log write percent, log throughput throttling, too many VLFs. |
+| `investigate-sql-log-io-pressure` | Investigate slow commits, WRITELOG waits, log throughput limits, growing or full transaction logs, truncation holdups and excessive VLFs. |
 | `investigate-sql-memory-issues` | Use when queries wait on memory grants (RESOURCE_SEMAPHORE), spill to tempdb, hit out-of-memory errors (701, 802, 8645), or PLE drops. |
-| `investigate-statistics-issues` | Use when row estimates are far from actual rows, statistics may be stale, or the user asks which to update or if auto-update keeps up. |
+| `investigate-statistics-issues` | Use when row estimates are far from actual rows, a query is fast for older data but slow for the newest rows, statistics may be stale, or the user asks which to update or if auto-update keeps up. |
 | `ledger-tables` | Use when the user asks about ledger tables: whether ledger fits a tamper-evidence need, creating updatable or append-only ones, or listing them and their history. |
 | `missing-index-analysis` | Use when the user asks which indexes are missing, whether a table needs one, or whether index suggestions are worth creating. |
 | `partitioned-tables` | Use when the user asks about partitioned tables: skew or hot partitions, boundaries or missing future partitions, per-partition fragmentation, index alignment, or partition elimination. |
@@ -43,7 +43,7 @@ is published in [`microsoft/microsoft-sql`](https://github.com/microsoft/microso
 | `plan-cache-analysis` | Use when the user asks about plan cache bloat, single-use or ad hoc plans, poor plan reuse, SET option pollution or parameter sniffing suspects. |
 | `plan-cache-qds-bridge` | Use when the user needs one query's cached plan and Query Store history, by text, query_hash, query_id or plan handle, including a query gone from cache. |
 | `query-hint-tuning` | Use when the user wants to try query hints on a slow SELECT: compare join, parallelism or cardinality estimation hints by estimated cost or measured runtime. |
-| `query-rewrite` | Use when the user explicitly asks to rewrite or restructure a SQL query or predicate, e.g. make a WHERE clause SARGable, keeping results and NULL semantics. |
+| `query-rewrite` | Use when the user explicitly asks to rewrite or restructure a SQL query or predicate (e.g. make a WHERE clause SARGable), or to check that a rewritten query or view still returns the same rows as its original, NULLs and duplicates included. |
 | `query-store-investigation` | Use when the user asks for top or regressed queries in Query Store. |
 | `query-store-volatile-historical-slow-queries-comparison` | Use when queries have erratic durations in Query Store, the user wants one query_id's timeline, or suspects parameter sniffing or failing forced plans. |
 | `resource-usage-sqlserver` | Use when many queries time out under load, or SQL Server or Azure SQL is slow overall and it's unclear whether CPU, memory, IO, TempDB or disk is the cause. |
@@ -57,7 +57,7 @@ is published in [`microsoft/microsoft-sql`](https://github.com/microsoft/microso
 | `table-access-analysis` | Use when the user asks which tables are most read, written or scanned, which are unused, or whether anything still touches a table. |
 | `table-health-check` | Use when the user asks about table corruption, consistency errors, suspect pages, repair, or structural issues. |
 | `top-queries-noqds` | Use when the user wants top CPU or most expensive queries, or queries with several cached plans, and Query Store is off or unavailable (DMVs only). |
-| `wait-category-analysis` | Use when the user asks why queries are slow in terms of waits. |
+| `wait-category-analysis` | Diagnose current or recent query slowness from lock, CPU, IO, memory and network waits. |
 
 ## Requirements
 
@@ -119,10 +119,10 @@ end-to-end SQL Server to Azure migration.
 
 ## SQL Tools MCP server
 
-This plugin configures `Microsoft.SqlServer.SQLtools.MCPserver@1.0.0` through
+This plugin configures `Microsoft.SqlServer.SQLtools.MCPserver@4.0.0` through
 `mcp.json` (and `.mcp.json` for Claude-compatible hosts). The host downloads the package
 separately; it is not included in this repository. Review its
-[Microsoft software license terms](https://www.nuget.org/packages/Microsoft.SqlServer.SQLtools.MCPserver/1.0.0/License)
+[Microsoft software license terms](https://www.nuget.org/packages/Microsoft.SqlServer.SQLtools.MCPserver/4.0.0/License)
 before using it. The repository's MIT license applies to the plugin content, not the MCP package.
 
 The plugin enables External skill delivery and disables preview features. The installed skill

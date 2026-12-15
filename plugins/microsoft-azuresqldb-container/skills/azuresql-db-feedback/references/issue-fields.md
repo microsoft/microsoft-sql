@@ -48,7 +48,7 @@ Title prefix is `[Skill]: ` (preserve it).
 | `what-happened` | textarea | What the user asked, and what the agent did. |
 | `skill-said` | textarea | **The most valuable field.** The instruction that was wrong or missing, quoted, and what actually worked instead. |
 | `repro` | textarea | The prompt and the commands. Redacted. |
-| `additional` | textarea | Host OS, runtime, anything else. Optional. |
+| `additional` | textarea | Host OS and architecture, runtime, anything else. Optional. |
 
 ### `skill` values (verbatim, exactly one)
 
@@ -102,22 +102,36 @@ Title prefix is `[Bug]: `.
 
 | Query param | Type | Notes |
 | --- | --- | --- |
-| `image-tag` | input | Usually `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`. |
+| `image-tag` | input | The image name, usually `mcr.microsoft.com/mssql/azure-sql-db-server:latest`, followed by the image version. See below. |
 | `host-os` | dropdown | **Verbatim.** See below. |
 | `runtime` | input | For example `Docker 27.0.3` or `Podman 5.0`. |
-| `description` | textarea | Expected versus actual, plus the error text. |
-| `repro` | textarea | The actual commands, in order. Newlines encode as `%0A`. |
-| `additional` | textarea | Driver/ORM and version. Optional. |
+| `description` | textarea | Expected versus actual, plus the error text and the log lines that matter. |
+| `repro` | textarea | The startup command (`docker run ...`, password redacted), then the smallest set of commands that reproduces the problem, in order. Newlines encode as `%0A`. |
+| `additional` | textarea | Client tool or driver/ORM and its version. Optional. |
+
+`latest` is a moving tag, so the name alone does not say which build failed. Read the image version from the
+image's label and put it in `image-tag` after the name:
+
+```bash
+docker image inspect -f '{{index .Config.Labels "com.microsoft.version"}}' \
+  mcr.microsoft.com/mssql/azure-sql-db-server:latest
+```
 
 ### `host-os` values (verbatim)
 
 - `macOS (x86_64 / Intel)`
+- `macOS (ARM64 / Apple Silicon)`
 - `Linux (x86_64)`
+- `Linux (ARM64)`
 - `Windows 11 (x86_64)`
+- `Windows 11 (ARM64 / WSL2)`
 - `Other (describe below)`
 
-Map from `uname -srm`. Apple Silicon runs the x64 image under emulation and still reports `arm64`; it is
-still macOS, so use `macOS (x86_64 / Intel)` and mention the emulation in the description. If you cannot tell,
+Map from `uname -srm`, and match the architecture as well as the OS (`arm64` and `aarch64` both mean ARM64).
+The image has native `linux/amd64` and `linux/arm64` variants, so an ARM64 host runs the ARM64 image and
+is not an x86_64 host. When no value above names the host's OS and architecture, use `Other (describe below)`
+and give both in the description. Say so in the description too if the container was started with
+`--platform linux/amd64` on an ARM64 host, because that runs the x64 image under emulation. If you cannot tell,
 **omit the parameter** rather than guessing.
 
 ## Container feature fields (`feature_request.yml`)
@@ -168,21 +182,21 @@ trimmed text in the chat to paste in.
 
 ## Worked example: a skill bug
 
-The `azuresql-db-container` skill omitted `--platform` on an Apple Silicon host, so the container died and the
-agent had to add the flag itself.
+The `azuresql-db-container` skill forced `--platform linux/amd64` on an Apple silicon host, so the container ran
+the x64 image under emulation and the agent had to drop the flag itself.
 
 ```
 https://github.com/microsoft/azure-sql-database-container/issues/new
 ?template=skill_feedback.yml
 &labels=skills,needs-triage,User-filled,via-skill
-&title=%5BSkill%5D%3A%20azuresql-db-container%20omits%20--platform%20on%20Apple%20Silicon
+&title=%5BSkill%5D%3A%20azuresql-db-container%20forces%20--platform%20on%20Apple%20silicon
 &skill=azuresql-db-container
-&problem-type=The%20skill%20was%20missing%20something%20it%20needed%20to%20say
+&problem-type=The%20skill%20told%20the%20agent%20to%20do%20something%20wrong
 &agent=Claude%20Code
 &install-method=npx%20skills%20add
-&what-happened=I%20asked%20the%20agent%20to%20add%20a%20local%20Azure%20SQL%20database.%20It%20followed%20the%20skill%2C%20the%20container%20exited%20with%20code%20139.
-&skill-said=The%20skill%20said%3A%20docker%20run%20-d%20--name%20sqldb%20...%0AWhat%20actually%20worked%3A%20docker%20run%20--platform%20linux%2Famd64%20-d%20--name%20sqldb%20...%0AThe%20skill%20never%20mentioned%20--platform%20for%20a%20non-x64%20host.
-&repro=1.%20Ask%3A%20%22add%20a%20local%20Azure%20SQL%20database%22%0A2.%20Agent%20runs%20docker%20run%20-e%20%22MSSQL_SA_PASSWORD%3D***%22%20...%0A3.%20docker%20ps%20-a%20shows%20Exited%20(139)
+&what-happened=I%20asked%20the%20agent%20to%20add%20a%20local%20Azure%20SQL%20database.%20It%20followed%20the%20skill%2C%20and%20the%20container%20ran%20the%20x64%20image%20under%20emulation%20on%20an%20Apple%20silicon%20Mac.
+&skill-said=The%20skill%20said%3A%20docker%20run%20--platform%20linux%2Famd64%20-d%20--name%20sqldb%20...%0AWhat%20actually%20worked%3A%20docker%20run%20-d%20--name%20sqldb%20...%0AThe%20skill%20forced%20--platform%20on%20an%20ARM64%20host%2C%20where%20the%20native%20image%20runs%20without%20it.
+&repro=1.%20Ask%3A%20%22add%20a%20local%20Azure%20SQL%20database%22%0A2.%20Agent%20runs%20docker%20run%20--platform%20linux%2Famd64%20-e%20%22MSSQL_SA_PASSWORD%3D***%22%20...%0A3.%20The%20engine%20starts%20as%20the%20x64%20image%20under%20emulation%2C%20not%20as%20the%20native%20ARM64%20image
 ```
 
 (Wrapped for readability. Emit it as a single line with no whitespace.)

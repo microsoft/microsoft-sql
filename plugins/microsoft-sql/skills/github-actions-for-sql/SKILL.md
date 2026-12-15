@@ -59,10 +59,10 @@ quietly telling you:
   looking in the wrong place.
 - **`Extract`, `Import` and `Export` are refused**, real SqlPackage actions though they are:
   `Action Extract is invalid. Supported action types are: Publish, Script, DriftReport, or DeployReport.`
-- **The runner ships sqlcmd but not the deployment tool.** The action downloads `go-sqlcmd` 1.6.0
-  into the tool cache itself; nothing brings SqlPackage, and on Linux the action calls the bare
-  name on `PATH`. One step fixes it with no path override, because `~/.dotnet/tools` is already on
-  `PATH` on the hosted image: `dotnet tool install -g microsoft.sqlpackage`.
+- **The hosted Ubuntu image carries neither sqlcmd nor SqlPackage.** The action downloads
+  `go-sqlcmd` 1.6.0 into the tool cache itself; nothing brings SqlPackage, and on Linux the action
+  calls the bare name on `PATH`. One step fixes it with no path override, because `~/.dotnet/tools`
+  is already on `PATH` on the hosted image: `dotnet tool install -g microsoft.sqlpackage`.
 - **macOS runners are refused** for the dacpac and project paths:
   `This action is not supported on a Mac environment.`
 

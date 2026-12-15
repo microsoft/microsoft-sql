@@ -22,11 +22,13 @@ SELECT SERVERPROPERTY('Edition');        -- 'SQL Azure'
 If you were about to pull `mcr.microsoft.com/mssql/server`, stop: that is the
 wrong image. Use the image below instead.
 
-- Image: `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`
-  (x64, linux/amd64; private preview registry, sign in first with
-  `docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io`). Registry and tag are
-  provisional during Private Preview.
-- On a non-x64 host, add `--platform linux/amd64`.
+- Image: `mcr.microsoft.com/mssql/azure-sql-db-server:latest`
+  (public preview, for development, testing, CI and demos, not production). The
+  image is public on Microsoft Container Registry. There is nothing to sign up
+  for and no `docker login`.
+- The image has native `linux/amd64` and `linux/arm64` variants and the
+  container runtime picks the one that matches the host, so do not pass
+  `--platform`.
 - For the full container lifecycle, readiness, and connection model, see the
   **azuresql-db-container** skill. The minimal facts you need are inlined below.
 
@@ -35,12 +37,9 @@ wrong image. Use the image below instead.
 1. The engine does NOT auto-create databases on connect. You must
    `CREATE DATABASE appdb` on a **master** connection before connecting with
    `Database=appdb`.
-2. Avoid `USE` to switch databases. In a user-database session (the
-   Azure-faithful context where you develop), `USE` returns `Msg 40508`, exactly
-   as in Azure SQL Database in the cloud. A `master` connection is a provisioning
-   session where the Azure statement filter is not enforced, so
-   `USE` appears to work there, but `master` is for
-   provisioning only, not application work. Always select the target database in
+2. `USE` cannot switch databases here. Naming another database returns
+   `Msg 40508`, from a user-database session and from a `master` connection
+   alike, exactly as in Azure SQL Database in the cloud. Always select the target database in
    the connection string (`Database=appdb`, or `-d appdb` for sqlcmd).
 3. A `master` connection is for provisioning only. Do real work on `appdb`.
 
@@ -51,24 +50,23 @@ The executable ODBC construction appears in Step 4.
 
 ## Step 1: start the container and provision appdb (fresh-container safe)
 
-Run this canonical recipe. It picks a free host port, adds `--platform` only on a
-non-x64 host, waits for real readiness with a retry loop, and provisions `appdb`
+Run this canonical recipe. It picks a free host port,
+waits for real readiness with a retry loop, and provisions `appdb`
 inside that loop. The `-b -l 2` flags make transient startup errors (like
 `Msg 913`) fail the probe so they get retried, not masked.
 
 ```bash
-# Pick a free host port and add the platform flag only on a non-x64 host (works in bash and zsh).
+# Pick a free host port (works in bash and zsh).
 : "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD to a unique password}"
 export MSSQL_SA_PASSWORD
 export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
 HOST_PORT=1433; while lsof -nP -iTCP:"$HOST_PORT" -sTCP:LISTEN >/dev/null 2>&1; do HOST_PORT=$((HOST_PORT+1)); done
 export HOST_PORT
-PLATFORM=(); case "$(docker info -f '{{.Architecture}}' 2>/dev/null)" in x86_64|amd64) ;; *) PLATFORM=(--platform linux/amd64);; esac
 docker rm -f sqldb 2>/dev/null
-docker run -d --name sqldb "${PLATFORM[@]}" -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
-  -p "127.0.0.1:$HOST_PORT:1433" sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
+docker run -d --name sqldb -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
+  -p "127.0.0.1:$HOST_PORT:1433" mcr.microsoft.com/mssql/azure-sql-db-server:latest
 until docker exec -e SQLCMDPASSWORD sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;" >/dev/null 2>&1; do sleep 2; done
+  -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" >/dev/null 2>&1; do sleep 2; done
 echo "ready on localhost,$HOST_PORT"
 ```
 
@@ -204,10 +202,30 @@ index operations.
 Nothing in that message mentions the session setting that actually caused it, and
 everything it does mention is irrelevant here.
 
+The same setting governs the table afterwards. With the index in place,
+`INSERT`, `DELETE` and an `UPDATE` of the vector column fail with the same
+`Msg 1934` from a session that has `QUOTED_IDENTIFIER` off, so a seed or
+maintenance file run with plain `sqlcmd` stops working the day the index is
+added. Pass `-I` to `sqlcmd` or start the file with `SET QUOTED_IDENTIFIER ON;`.
+An application is not affected, because ODBC and the other drivers turn the
+setting on, and reads work either way.
+
 Second, `vector_search(...)` no longer accepts an explicit `TOP_N` once the index
 is built. Passing it fails with `Msg 42274, Vector search with newer index
 version does not support explicit TOP_N parameter`. Use `SELECT TOP (k)` and
-`ORDER BY s.distance` instead.
+`ORDER BY s.distance` instead. The whole query:
+
+```sql
+DECLARE @q vector(768) = (SELECT embedding FROM dbo.docs WHERE id = 42);
+SELECT TOP (5) WITH APPROXIMATE t.id, t.content, s.distance
+FROM VECTOR_SEARCH(TABLE = dbo.docs AS t, COLUMN = embedding, SIMILAR_TO = @q, METRIC = 'cosine') AS s
+ORDER BY s.distance;
+```
+
+`CREATE VECTOR INDEX` has no `IF NOT EXISTS`, and a second run fails with
+`Msg 1913` ("an index or statistics with name ... already exists"). In a script
+that is run again, guard it:
+`IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.docs') AND name = N'vi_docs') CREATE VECTOR INDEX ...`.
 
 ### It needs 100 rows, and NULLs do not count
 
@@ -229,6 +247,15 @@ are not. It names the rule, the actual count, and the column condition. A reader
 who hits it needs nothing else. Note the wording: **rows with non-null vectors**,
 not rows. A table of 120 rows where 60 have no embedding yet is refused.
 
+So the index is the last step of a setup script, after the load, never part of
+the schema file. And a refused attempt is not free: for some tens of seconds the
+refused index's name stays in `sys.indexes` (measured: still listed 20 seconds
+later, gone after 40). In that window a second `CREATE VECTOR INDEX` fails with
+`Msg 1913`, and a guard on `sys.indexes` skips the statement, so a script that
+tried too early, loaded the rows and tried again can end with exit code 0 and no
+index. After the build, confirm it: `SELECT name FROM sys.indexes WHERE
+object_id = OBJECT_ID(N'dbo.docs') AND type_desc = 'VECTOR';`.
+
 ### `TRUNCATE TABLE` is refused while the index exists
 
 ```
@@ -241,48 +268,49 @@ the index. `DELETE FROM` works and is not affected.
 **`DROP VECTOR INDEX` is not a statement.** It fails with `Msg 102, Incorrect
 syntax near 'VECTOR'`. Use `DROP INDEX vi_name ON dbo.table`.
 
-`INSERT`, `UPDATE` and `DELETE` all work with the index in place. Older
+`INSERT`, `UPDATE` and `DELETE` all work with the index in place, from a session
+that has `QUOTED_IDENTIFIER` on (see above). Older
 vector indexes made the table read only; this image does not, and Microsoft Learn
 describes the same full DML support for latest-version indexes.
 
-### The index and a security policy on one table: build-dependent here
+Rows whose vector is NULL are not in the index, and `VECTOR_SEARCH` does not
+return them. An exact scan does: `VECTOR_DISTANCE` of a NULL is NULL, and NULLs
+sort first, so with a nullable vector column add `WHERE embedding IS NOT NULL`.
+
+### The index and a security policy on one table
 
 This is the expensive one for RAG, and it is not on any Microsoft Learn
-limitations list. Earlier builds of the container image refuse the pair in **both** orders:
+limitations list. The public preview image accepts the pair in **both** orders:
 
 | Order | Statement | Result |
 |---|---|---|
-| Index first | `CREATE SECURITY POLICY ... ADD FILTER PREDICATE ... ON dbo.chunks` | `Msg 37579` |
-| Policy first | `CREATE VECTOR INDEX ... ON dbo.chunks(emb)` | `Msg 42244` |
+| Index first | `CREATE SECURITY POLICY ... ADD FILTER PREDICATE ... ON dbo.chunks` | accepted |
+| Policy first | `CREATE VECTOR INDEX ... ON dbo.chunks(emb)` | accepted |
 
-```
-Msg 37579: The security policy 'p_chunks' cannot reference tables with vector indexes.
-Table 'dbo.chunks' has a vector index.
+Both orders succeed, and the filter
+predicate holds through
+`TOP (n) WITH APPROXIMATE`. What changes instead is the plan: under the policy the search no longer
+uses the vector index, and `WITH (FORCE_ANN_ONLY)` fails with `Msg 8622`, while the same tenant test
+as a `WHERE` clause on a table without a policy can use it: there the hint succeeds and the plan
+has a `Vector Index Seek`. Azure SQL Database
+behaves the same way, and SQL Server 2025 refuses the pair. So the result
+depends on the engine you run, and no outcome is documented.
 
-Msg 42244: A vector index cannot be created on tables with security policies.
-Table 'dbo.chunks' has security policy 'p_chunks'.
-```
-
-**The documentation and the engine disagree here, and the documentation is
+**The documentation is
 silent rather than wrong.** The `CREATE VECTOR INDEX` limitations list names
 partitioning, the clustered primary key, replication, `TRUNCATE TABLE` and
 data-tier package import, and the `vector` type's limitations page names
 constraints, indexes, ledger tables and Always Encrypted. Neither mentions
-security policies. The two errors are engine behavior that no page documents.
+security policies.
 
-**On container build 18.0.310.0_253** neither error is raised: both orders succeed, and the filter
-predicate holds through
-`TOP (n) WITH APPROXIMATE`. What changes instead is the plan: under the policy the search no longer
-uses the vector index, and `WITH (FORCE_ANN_ONLY)` fails with `Msg 8622`, while the same tenant test
-as a `WHERE` clause on a table without a policy gets a `Vector Index Seek`. Azure SQL Database
-behaves like that build, and SQL Server 2025 refuses the pair like the earlier images. So the result
-depends on the engine you run, and no outcome is documented.
+Earlier private preview builds of the container refused the pair in both orders, with `Msg 37579` for the
+policy after the index and `Msg 42244` for the index after the policy. A script or test written to
+expect those errors no longer sees them on the public preview image.
 
 Why it matters for retrieval: a chunk table is a **second copy** of the source
 text, so the row-level security policy that protects the original table does not
-reach it. On the image that refuses the pair, no policy can be put on an indexed
-chunk table at all; on the newer image a policy is accepted but the search stops
-using the index. Either way the tenant filter in the retrieval query's `WHERE`
+reach it. On an indexed chunk table a policy is accepted but the search stops
+using the index, so the tenant filter in the retrieval query's `WHERE`
 clause is the boundary to rely on. That boundary is held up by a test rather than by the engine, so
 write the test: run the retrieval with the filter and without it and require
 different row counts.
@@ -291,16 +319,14 @@ Three ways to live with it, cheapest first:
 
 1. Keep the tenant filter in the query and wrap the test above around it. That
    test is security code now.
-2. Drop the vector index on the tenant-scoped table. Exact search over
-   `VECTOR_DISTANCE` still works, and a policy can then be created.
+2. Drop the vector index on the tenant-scoped table and put the policy on it. Exact search over
+   `VECTOR_DISTANCE` still works.
 3. Split the table: the vector column and its index on a table with no policy,
    the chunk text and tenant column on a policy-bearing table joined back.
 
-If you are prototyping locally for the cloud, check the image build. On an earlier
-build this is a **parity gap**: the two coexist on Azure SQL Database, so the isolation
-control cannot be rehearsed in the container beside the index it will meet in
-production; rehearse the predicate unindexed and run the isolation test again on the
-cloud database once the index exists. On build 18.0.310.0_253 the container matches
+If you are prototyping locally for the cloud, the two coexist on Azure SQL Database as
+they do on the public preview image, so the isolation control can be rehearsed in the
+container beside the index it will meet in production. The container matches
 the cloud, including the cost: under the policy the search no longer uses the index.
 
 ### The dimension ceiling decides the embedding model, before any of this
@@ -357,22 +383,23 @@ A missing command, an older version, or a nonzero version check is a prerequisit
   not this engine.
 - Do not pass the vector dimension as a bind parameter; it fails with
   `Incorrect syntax near '@P3'`. Interpolate it as a literal.
-- Do not use `USE appdb` to switch databases; a user-database session returns
-  `Msg 40508`, exactly as in Azure SQL Database in the cloud. Select the target
+- Do not use `USE appdb` to switch databases; every session that is not already
+  in `appdb` rejects it with `Msg 40508`, a `master` connection included,
+  exactly as in Azure SQL Database in the cloud. Select the target
   database in the connection string (`Database=appdb`, or `-d appdb` for sqlcmd).
 - Do not run `CREATE VECTOR INDEX` without `SET QUOTED_IDENTIFIER ON`; it fails with `Msg 1934`,
   which names `'QUOTED_IDENTIFIER'` inside a long list of index features and reads like an index problem.
-- Do not plan on a vector index and a security policy sharing a table in the container.
-  Earlier images refuse both orders (`Msg 37579`, `Msg 42244`); build 18.0.310.0_253 accepts
-  them but stops using the index under the policy, as Azure SQL Database does. Neither is documented. If the chunk table
+- Do not expect a vector index to serve a query on a table that has a security policy.
+  The public preview image accepts the two on one table, in either order,
+  but stops using the index under the policy, as Azure SQL Database does. Neither is documented. If the chunk table
   needs per-tenant filtering, decide that before you decide to index it.
 - Do not declare `VECTOR(3072)` at the default `float32`. The ceiling is 1998 (`Msg 2717` above
   it) and the dimension cannot be widened later, so decide at embedding time: a shorter output, or
   `float16` where the target accepts it.
 - Do not expect `/docker-entrypoint-initdb.d/*.sql` to auto-run; seed by running
   `sqlcmd -d appdb -i seed.sql` after provisioning appdb.
-- Do not call a non-x64 host "supported"; just add `--platform linux/amd64`
-  on a non-x64 host.
+- Do not add `--platform` or a registry sign-in before `docker run`; the image
+  is public and the runtime selects the native image for the host.
 
 ## References
 

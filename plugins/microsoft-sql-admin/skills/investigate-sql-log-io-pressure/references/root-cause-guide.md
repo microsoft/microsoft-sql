@@ -33,8 +33,8 @@ Next steps:
 **Root cause: Log cannot be truncated — space is being held.**
 
 Next steps:
-1. If `LOG_BACKUP`: **On-prem/MI:** take a transaction log backup immediately and schedule more frequent backups. **Azure SQL DB/Fabric:** backups are service-managed — if this persists, check for service health issues.
-2. If `ACTIVE_TRANSACTION`: identify the blocking transaction from Step 4c. Resolve or terminate if safe.
+1. If `LOG_BACKUP`: On SQL Server, use the [recovery state query](queries.md#sql-server-log-backup-prerequisites) in the affected database. A new FULL or BULK_LOGGED database needs a full backup before the first log backup. For an initialized chain, check the backup destination, history and schedule. A gap in local `msdb` history alone leaves backup coverage unknown. Azure SQL Managed Instance, Azure SQL Database and Fabric SQL Database manage log backups. Check backup health and escalate a persistent delay. [SQL Server transaction log backups](https://learn.microsoft.com/sql/relational-databases/backup-restore/transaction-log-backups-sql-server) · [Recovery status metadata](https://learn.microsoft.com/sql/relational-databases/system-catalog-views/sys-database-recovery-status-transact-sql)
+2. If `ACTIVE_TRANSACTION`: use Step 4c to identify the earliest logged user transaction visible in the affected database. Confirm its owner and coordinate completion or rollback.
 3. If `REPLICATION`: check replication subscriber latency and log reader agent health.
 4. If `AVAILABILITY_REPLICA`: check AG secondary synchronization state and network latency.
 
@@ -45,7 +45,7 @@ Next steps:
 **Root cause: Log file fragmentation — many small VLFs from auto-growth events.**
 
 Next steps:
-1. **On-prem/MI:** Shrink the log file: `DBCC SHRINKFILE(log_file_name, 1)`, then regrow with fixed increments: `ALTER DATABASE [dbname] MODIFY FILE (NAME = log_file_name, SIZE = 8192MB, FILEGROWTH = 1024MB)`. Avoid percentage-based auto-growth for log files.
+1. **SQL Server:** Check the VLF distribution, peak log usage and recovery impact. If a one-time layout correction is justified, confirm a restorable backup and plan a maintenance window. Choose the target size and growth increment for this database. [Manage transaction log size](https://learn.microsoft.com/sql/relational-databases/logs/manage-the-size-of-the-transaction-log-file)
 2. **Azure SQL DB/Fabric:** The transaction log file is service-managed — `ALTER DATABASE … MODIFY FILE` for the log is not supported. Excessive VLFs are generally not customer-actionable; if VLF fragmentation correlates with performance degradation, scale up the compute tier or open a support ticket with Microsoft.
 3. Monitor after any changes to ensure VLF count stays reasonable.
 

@@ -49,7 +49,9 @@ INSERT INTO dbo.nvchk (payload) VALUES (N'not json');
 Msg 547  The INSERT statement conflicted with the CHECK constraint "ck_json".
 ```
 
-`ISJSON` over a native `json` column returns 1, so the function is not made redundant by the type.
+`ISJSON` over a non-NULL native `json` value returns 1. SQL `NULL` returns NULL. Both the native
+type and `ISJSON` without a type constraint require an object or array; JSON text `null` does
+not meet that requirement. Malformed text can raise `Msg 13609` when queried, even in lax mode.
 
 ## Round trip and normalization
 
@@ -109,6 +111,12 @@ index. Both create cleanly.
 
 Learn's `json` data type page states that JSON indexes are generally available on Azure SQL
 Database, and `CREATE JSON INDEX` builds on the local Azure SQL Database container.
+
+The table requires a clustered `PRIMARY KEY`. Check this before planning the index on an
+existing table. A unique clustered index alone, or a nonclustered primary key plus a separate
+clustered index, does not satisfy the requirement. Independent SQL Server 2025 checks returned
+`Msg 13672` for these shapes and for a heap; the clustered-primary-key control succeeded.
+These local checks do not qualify a different Azure SQL build.
 
 With a JSON index `jix_doc` already on `dbo.doc_json (payload)`, the second statement fails:
 
@@ -272,8 +280,10 @@ Msg 13609  JSON text is not properly formatted. Unexpected character 'n' is foun
 The statement has been terminated.
 ```
 
-After `DELETE FROM dbo.mig WHERE ISJSON(payload) = 0`, the same statement succeeds and
-`sys.types` reports `json`. Reversing it:
+In this disposable example, removing the invalid test row lets the same statement succeed and
+`sys.types` reports `json`. For real data, preserve and quarantine invalid rows and agree on a
+repair policy before conversion; deleting rows or replacing them with `N'null'` is not a general
+repair. The latter still fails the object/array check. Reversing the conversion:
 
 ```text
 ALTER TABLE dbo.mig ALTER COLUMN payload NVARCHAR(MAX) NULL;

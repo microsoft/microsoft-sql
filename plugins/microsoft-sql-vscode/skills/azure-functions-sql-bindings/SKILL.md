@@ -56,9 +56,11 @@ nothing about the SQL templates. Write the attribute by hand.
 ## The failure this skill exists to prevent
 
 The trigger is built on SQL change tracking. At startup the listener asks the database for
-`CHANGE_TRACKING_MIN_VALID_VERSION(<table-id>)`, which Learn documents as returning null when
-change tracking is off for the database, the object id is invalid, or permission to the table is
-insufficient. The listener throws on that null, before it polls once.
+`CHANGE_TRACKING_MIN_VALID_VERSION(<table-id>)`, which returns null when change tracking is off
+for the database or for that table, or the object id is invalid. The listener throws on that null,
+before it polls once. Learn also lists insufficient permission, but an identity that can see the
+table and lacks `VIEW CHANGE TRACKING` or `SELECT` still reads a number; it is refused only when it
+reads the changes (`CHANGETABLE`), with `Msg 229`.
 
 **What that looks like from outside is nothing.** The host catches it and restarts that one
 listener with exponential backoff, which Learn documents as startup retries. The app starts,
@@ -236,6 +238,9 @@ what the listener reads, a number rather than `NULL` once both statements have r
 ```sql
 SELECT CHANGE_TRACKING_MIN_VALID_VERSION(OBJECT_ID('dbo.ToDo')) AS min_valid_version;
 ```
+
+That number proves tracking on the table, not the identity's grants: run as yourself it says nothing
+about them, and an identity holding `SELECT` without `VIEW CHANGE TRACKING` reads the same number.
 
 Only then read the host log: `Started SQL trigger listener for table` is the success line, and
 `Failed to start SQL trigger listener` on a healthy app is this skill's subject. Finally,

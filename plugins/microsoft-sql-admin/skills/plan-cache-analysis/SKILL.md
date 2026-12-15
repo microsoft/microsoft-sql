@@ -126,8 +126,10 @@ Load and execute the Step 4 query from `references/queries.md`.
 Focus on top single-use Adhoc plans by memory, especially
 string concatenation patterns, weak `sp_executesql` usage,
 and very large plans.
-These rows usually identify the highest-value queries to
-parameterize or convert to stored procedures first.
+These rows identify candidates to investigate for parameterization.
+SQL previews are bounded and explicitly marked when truncated. Matching prefixes
+do not prove duplicate batches; retain the plan handles for targeted follow-up.
+Steps 3 and 7 summarize a TopN sample, not full-cache totals.
 
 ### Step 5: Parameter Sniffing Detection
 Load and execute the Step 5 query from `references/queries.md`.
@@ -139,9 +141,14 @@ parameter-sensitive behavior with Query Store or plan comparison.
 ### Step 6: SET Option Analysis
 Load and execute the Step 6 query from `references/queries.md`.
 Look for inconsistent `ARITHABORT`, `ANSI_NULLS`,
-`QUOTED_IDENTIFIER`, or multiple `set_options` combinations.
-These differences are strong indicators of plan cache pollution
-caused by inconsistent connection settings.
+`QUOTED_IDENTIFIER`, or multiple `set_options` combinations, and for
+copies of one SQL handle that differ only in `date_first`, `date_format`
+or `language_id`.
+Use the compiled-plan bitmap in the reference, not `@@OPTIONS`.
+Compare matching SQL handles and other cache keys before attributing
+extra plans to connection settings. Internal cache flags and legitimate
+execution contexts can also differ; unrelated plans in the top-200 sample
+do not prove pollution or authorize changing settings.
 
 ### Step 7: Ad Hoc vs Prepared Summary
 Load and execute the Step 7 query from `references/queries.md`.
@@ -154,8 +161,10 @@ unparameterized or already trending toward reusable plans.
 Load and execute the Step 8 query from `references/queries.md`.
 The key signal is whether `optimize for ad hoc workloads` is OFF
 when earlier steps already show meaningful single-use bloat.
-Report the platform-specific enable command, but do not execute
-configuration changes unless the user explicitly asks.
+Report the platform-specific procedure, its permissions, saved baseline,
+verification and rollback from Step 8. Obtain explicit confirmation for the
+specific changes before executing them; diagnosis alone does not authorize them.
+Explain that new Adhoc plans benefit; existing/Prepared plans are not repaired.
 
 ## Gotchas
 

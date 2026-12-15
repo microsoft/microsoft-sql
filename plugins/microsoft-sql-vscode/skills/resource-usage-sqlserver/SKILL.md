@@ -102,6 +102,12 @@ Load and execute queries from **`references/queries-sqlserver.md`**:
 8. **Database Space** — execute `EXEC sp_spaceused`
 9. **TempDB Contention** — execute Step 6 query *(if `IncludeTempDBAnalysis = true`)*
 10. **Threadpool Health** — execute Step 7 query *(if `IncludeThreadpoolHealth = true`)*
+11. **File I/O, Log Flushes and Top Waits** — execute Step 8 queries (latency of data and log files, log flushes per database, top wait types)
+
+> Steps 1–7 are point-in-time or short-history views. When the slow workload has already finished they show a
+> quiet server: that is not a clean bill of health. Read what was kept instead: Step 8's cumulative file, log
+> and wait counters, and Query Store (`sys.query_store_runtime_stats`) for what the statements cost. The plan
+> cache is not a reliable history on a small or busy server; entries can be gone within minutes.
 
 ### Path B: Azure SQL Database / Fabric SQL Database (Engine Edition 5, 12)
 
@@ -117,6 +123,13 @@ Load and execute queries from **`references/queries-azuresql.md`**:
 8. **TempDB Contention** — execute Step 7 query *(if `IncludeTempDBAnalysis = true`)*
    > ⚠️ TempDB latch waits may not be visible on Azure SQL DB / Fabric (DMV is database-scoped)
 9. **Threadpool Health** — execute Step 8 query *(if `IncludeThreadpoolHealth = true`)*
+
+> **Local Azure SQL Database container** (Engine Edition 5 without the cloud service): Steps 1–4 fail with
+> `Msg 208` because `sys.dm_db_resource_stats` is not implemented there. That is not a broken database. Skip
+> them and take CPU history from the Step 1 ring-buffer query of `references/queries-sqlserver.md`, which runs
+> there unchanged; I/O and log evidence from the file statistics, wait statistics and per-database log counters
+> (section 3 of the Azure guidance); and statement history from Query Store. In the report, name the source
+> actually used instead of `sys.dm_db_resource_stats`.
 
 ## Report Template
 
@@ -198,6 +211,16 @@ Date: {{current date in YYYY-MM-DD format}}
 - If CRITICAL (Thread Pool Starvation): Check for blocking chains, reduce parallel query concurrency, review MAXDOP settings
 - If HIGH RISK (Worker Queue Buildup): Identify long-running queries, check for resource contention
 - If WARNING (Thread Pressure): Monitor trend; may indicate approaching capacity limits
+---
+### I/O and Waits
+#### File I/O (most stalled files):
+{{table showing DatabaseName, FileName, FileType, Reads, Writes, AvgReadLatencyMs, AvgWriteLatencyMs}}
+#### Log Flushes:
+{{per database: LogFlushes, LogFlushWaitMs, WriteTransactions, AvgBytesPerFlush}}
+#### Top Waits:
+{{top wait types by total wait time, with WRITELOG and PREEMPTIVE_OS_FLUSHFILEBUFFERS added together}}
+##### Analysis:
+{{one sentence naming the resource the waits and file latency point at (CPU, data I/O, log I/O, locks, memory grants), or stating that none stands out. If log flush wait is a large share of a slow job's elapsed time, say that more CPU or memory will not shorten it.}}
 ---
 ### Summary of Findings
 {{1 to 2 sentence summary of the overall resource usage analysis and if there are any concerns.}}
@@ -287,3 +310,5 @@ If you would like details on any of the analysis sections, please let me know.
   - Memory pressure → the `investigate-sql-memory-issues` skill
   - TempDB contention → review the tempdb configuration (number and sizing of data files) and the workloads creating temp objects or spills
   - Blocking → the `check-live-blocking` and read-only blocking root-cause investigation using the host SQL toolss
+  - Slow commits, high log write latency or `WRITELOG` waits → the `investigate-sql-log-io-pressure` skill
+  - Slow data reads or `PAGEIOLATCH_*` waits → the `investigate-sql-data-io-pressure` skill

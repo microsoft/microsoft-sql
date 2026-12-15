@@ -7,7 +7,7 @@
 #
 # Steps:
 #   1. Pick a free host port starting at 1433.
-#   2. Add --platform linux/amd64 only on a non-x64 host.
+#   2. Pass no --platform: the runtime selects the native amd64 or arm64 image.
 #   3. docker run the engine image (FAIL CLOSED on the SQL Server image).
 #   4. Wait-until-ready with the sqlcmd -C -b -l 2 retry loop.
 #   5. Assert EngineEdition=5 AND Edition='SQL Azure' (non-zero exit otherwise).
@@ -20,7 +20,7 @@ set -euo pipefail
 # ----------------------------------------------------------------------------
 # Config (override via env)
 # ----------------------------------------------------------------------------
-IMAGE="${IMAGE:-sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest}"
+IMAGE="${IMAGE:-mcr.microsoft.com/mssql/azure-sql-db-server:latest}"
 export SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD to a private password}"
 CONTAINER="${CONTAINER:-sqldb-verify}"
 SQLCMD="/opt/mssql-tools18/bin/sqlcmd"
@@ -39,7 +39,7 @@ done
 case "$IMAGE" in
   *mcr.microsoft.com/mssql/server*)
     echo "ERROR: '$IMAGE' is the SQL Server image, NOT the Azure SQL Database engine." >&2
-    echo "       Use sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest" >&2
+    echo "       Use mcr.microsoft.com/mssql/azure-sql-db-server:latest" >&2
     echo "       (returns EngineEdition=5 / Edition='SQL Azure'). Aborting." >&2
     exit 1
     ;;
@@ -55,13 +55,15 @@ done
 echo "==> Using host port $HOST_PORT"
 
 # ----------------------------------------------------------------------------
-# 2. Add --platform linux/amd64 only on a non-x64 host.
+# 2. No --platform by default: the image has native linux/amd64 and
+#    linux/arm64 variants and the runtime selects the one for the host.
+#    Set PLATFORM=linux/amd64 only to run the x64 image under emulation.
 # ----------------------------------------------------------------------------
-PLATFORM=()
-case "$(docker info -f '{{.Architecture}}' 2>/dev/null)" in
-  x86_64|amd64) ;;
-  *) PLATFORM=(--platform linux/amd64); echo "==> Non-x64 host: adding ${PLATFORM[*]}" ;;
-esac
+PLATFORM_ARGS=()
+if [ -n "${PLATFORM:-}" ]; then
+  PLATFORM_ARGS=(--platform "$PLATFORM")
+  echo "==> PLATFORM set: adding ${PLATFORM_ARGS[*]}"
+fi
 
 # ----------------------------------------------------------------------------
 # 3. docker run the engine image.
@@ -70,18 +72,17 @@ cleanup() {
   if [ "$KEEP" -eq 1 ]; then
     echo "==> --keep set: leaving container '$CONTAINER' running on localhost,$HOST_PORT"
   else
-    docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+    docker rm -f "$owned_id" >/dev/null 2>&1 || true
   fi
 }
-trap cleanup EXIT
 
-docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 echo "==> Starting engine: $IMAGE"
-docker run -d --name "$CONTAINER" "${PLATFORM[@]}" \
+owned_id=$(docker run -d --name "$CONTAINER" ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} \
   -e "ACCEPT_EULA=Y" \
   -e MSSQL_SA_PASSWORD -e SQLCMDPASSWORD \
   -p "127.0.0.1:$HOST_PORT:1433" \
-  "$IMAGE" >/dev/null
+  "$IMAGE")
+trap cleanup EXIT
 
 # ----------------------------------------------------------------------------
 # 4. Wait-until-ready with the sqlcmd -C -b -l 2 retry loop.
@@ -91,12 +92,12 @@ docker run -d --name "$CONTAINER" "${PLATFORM[@]}" \
 echo "==> Waiting for the engine to become ready..."
 ATTEMPTS=0
 MAX_ATTEMPTS=60
-until docker exec "$CONTAINER" "$SQLCMD" -S localhost -U sa -C -b -l 2 \
+until docker exec "$owned_id" "$SQLCMD" -S localhost -U sa -C -b -l 2 \
   -Q "SELECT 1;" >/dev/null 2>&1; do
   ATTEMPTS=$((ATTEMPTS + 1))
   if [ "$ATTEMPTS" -ge "$MAX_ATTEMPTS" ]; then
     echo "ERROR: engine did not become ready after $MAX_ATTEMPTS attempts." >&2
-    docker logs "$CONTAINER" 2>&1 | tail -n 20 >&2 || true
+    docker logs "$owned_id" 2>&1 | tail -n 20 >&2 || true
     exit 1
   fi
   sleep 2
@@ -107,9 +108,9 @@ echo "==> Engine is accepting connections"
 # 5. Assert EngineEdition=5 AND Edition='SQL Azure'.
 # ----------------------------------------------------------------------------
 echo "==> Verifying engine identity"
-ENGINE_EDITION="$(docker exec "$CONTAINER" "$SQLCMD" -S localhost -U sa -C -b -l 2 \
+ENGINE_EDITION="$(docker exec "$owned_id" "$SQLCMD" -S localhost -U sa -C -b -l 2 \
   -h -1 -W -Q "SET NOCOUNT ON; SELECT CAST(SERVERPROPERTY('EngineEdition') AS INT);" | tr -d '[:space:]')"
-EDITION="$(docker exec "$CONTAINER" "$SQLCMD" -S localhost -U sa -C -b -l 2 \
+EDITION="$(docker exec "$owned_id" "$SQLCMD" -S localhost -U sa -C -b -l 2 \
   -h -1 -W -Q "SET NOCOUNT ON; SELECT CONVERT(VARCHAR(128), SERVERPROPERTY('Edition'));" | sed 's/[[:space:]]*$//')"
 
 echo "    EngineEdition = $ENGINE_EDITION"
@@ -127,8 +128,8 @@ fi
 #    auto-create databases).
 # ----------------------------------------------------------------------------
 echo "==> Provisioning database 'appdb'"
-docker exec "$CONTAINER" "$SQLCMD" -S localhost -U sa -C -b -l 2 \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;" >/dev/null
+docker exec "$owned_id" "$SQLCMD" -S localhost -U sa -C -b -l 2 \
+  -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" >/dev/null
 
 # ----------------------------------------------------------------------------
 # 7. Done.

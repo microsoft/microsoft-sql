@@ -87,6 +87,10 @@ Use it to identify dominant clients plus transport, encryption, authentication, 
 ### Step 6: Sessions with Open Transactions
 Run the Step 6 query from `references/queries.md`.
 Use it to isolate sessions with active transactions, prioritize sleeping sessions first, and measure duration plus log usage impact.
+An idle open transaction is a lead to investigate, not proof of blocking or log retention. Correlate
+the session with blocked requests, incompatible locks, transaction log bytes and database log reuse
+before assigning severity. Separate a currently harmless read-only transaction from an idle writer
+that is blocking other sessions; do not recommend terminating either solely because it is sleeping.
 
 ### Step 7: MARS, Connection Policy, and Client Connection Diagnostics
 Run the Step 7 query from `references/queries.md`.

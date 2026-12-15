@@ -1,48 +1,72 @@
 # Run the container
 
-How to start the engine with Docker, Podman, or compose, including the
-conditional platform flag, free-port selection, and volumes. The image tag lives
+How to start the engine with Docker, Podman, another runtime, or compose,
+including free-port selection, resources, and volumes. The image name lives
 in `image-and-registry.md`. The readiness loop lives in `wait-until-ready.md`.
 
 ## Contents
 
 - Canonical Docker recipe
-- Why the platform flag is conditional
+- No platform flag
 - Free-port selection
-- Podman
+- Resources
+- Podman and other runtimes
 - Docker compose (named volume + healthcheck)
 - Volumes and persistence
 - Do not
 
 ## Canonical Docker recipe
 
-This is the shape to reuse. It picks a free host port, adds the platform flag
-only on a non-x64 host, removes any stale container, starts the engine, then
-waits for readiness while provisioning `appdb` in the same loop.
+Reuse a matching container and its published port. If another engine owns the name, choose a new name and run both side by side. For an engine transition, migrate the application schema and data to the new database, verify the rows and application connection, then switch the connection string.
 
 ```bash
-# Pick a free host port and add the platform flag only on a non-x64 host (works in bash and zsh).
-: "${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}"; export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
-HOST_PORT=1433; while lsof -nP -iTCP:"$HOST_PORT" -sTCP:LISTEN >/dev/null 2>&1; do HOST_PORT=$((HOST_PORT+1)); done
-PLATFORM=(); case "$(docker info -f '{{.Architecture}}' 2>/dev/null)" in x86_64|amd64) ;; *) PLATFORM=(--platform linux/amd64);; esac
-docker rm -f sqldb 2>/dev/null
-docker run -d --name sqldb "${PLATFORM[@]}" -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD -e SQLCMDPASSWORD \
-  -p "127.0.0.1:$HOST_PORT:1433" sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-until docker exec sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;" >/dev/null 2>&1; do sleep 2; done
-echo "ready on localhost,$HOST_PORT"
+# Run in Bash with the password exported for this container.
+(
+set -eu
+: "${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}"
+export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
+name=${CONTAINER_NAME:-sqldb}
+image=mcr.microsoft.com/mssql/azure-sql-db-server
+if current=$(docker container inspect --format '{{.Config.Image}}' "$name" 2>/dev/null); then
+  case "$current" in
+    "$image"|"$image":*|"$image"@*) ;;
+    *) echo "Container $name uses $current. Choose a new CONTAINER_NAME." >&2; exit 1 ;;
+  esac
+  docker start "$name" >/dev/null
+else
+  docker run -d --name "$name" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
+    -p 127.0.0.1::1433 "$image:latest" >/dev/null
+fi
+endpoint=$(docker port "$name" 1433/tcp)
+case "$endpoint" in
+  127.0.0.1:*) ;;
+  *) echo "Inspect the existing port mapping for $name before connecting: $endpoint" >&2; exit 1 ;;
+esac
+for ((attempt=1; attempt<=60; attempt++)); do
+  if docker exec -e SQLCMDPASSWORD "$name" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 \
+    -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"; then
+    echo "ready on localhost,${endpoint##*:}"
+    exit 0
+  fi
+  sleep 2
+done
+echo "Readiness timed out. Inspect docker logs for $name and check the existing credentials." >&2
+exit 1
+)
 ```
 
 The engine always listens on `1433` inside the container; only the host port
-varies.
+varies. The image is public, so nothing has to sign in before `docker run`.
 
-## Why the platform flag is conditional
+## No platform flag
 
-The image is x64 only. On an x64 host, passing `--platform` is unnecessary. On a
-non-x64 host, the daemon would otherwise fail to find a matching manifest, so
-add `--platform linux/amd64` to run under emulation. The `case` block above sets
-`PLATFORM` only when needed. Do not call non-x64 a supported architecture; it
-runs under emulation.
+The image has native `linux/amd64` and `linux/arm64` variants, and the runtime
+picks the one that matches the host. Run it without `--platform` on x64 and on
+ARM64 (Apple silicon, Windows on Arm, ARM64 Linux). Do not force
+`--platform linux/amd64` on an ARM64 host unless you need the x64 image under
+emulation: that is only worth it for a feature the ARM64 image does not have yet
+(full-text search, PolyBase Parquet, extensibility runtimes; see
+`image-and-registry.md`).
 
 ## Free-port selection
 
@@ -50,28 +74,37 @@ runs under emulation.
 1435, ...) until it finds a free port and stores it in `HOST_PORT`. Use
 `localhost,$HOST_PORT` in client connections.
 
-## Podman
+## Resources
 
-Podman uses the same arguments. Sign in first (see `image-and-registry.md`).
+The engine needs at least 2 GB of memory to start. Give the container runtime
+at least two CPU cores, 4 GB of memory and 10 GB of free disk. To cap the
+container the way the product quickstart does, add `--memory 2g --cpus 2` to
+`docker run`; raise both for larger data or heavier queries.
+
+## Podman and other runtimes
+
+Podman uses the same arguments and needs no sign-in. On macOS and Windows, run
+`podman machine start` first.
 
 ```bash
-podman run -d --name sqldb --platform linux/amd64 -e "ACCEPT_EULA=Y" \
+podman run -d --name sqldb -e "ACCEPT_EULA=Y" \
   -e MSSQL_SA_PASSWORD -p "127.0.0.1:${HOST_PORT:-1433}:1433" \
-  sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
+  mcr.microsoft.com/mssql/azure-sql-db-server:latest
 ```
 
-Drop `--platform linux/amd64` on an x64 host. Then provision and wait exactly as
+Then provision and wait exactly as
 in `wait-until-ready.md` (use `podman exec` in place of `docker exec`).
 
-## Docker compose (named volume + healthcheck)
+The same arguments also work with WSL containers (`wslc run`, from PowerShell on
+the Windows host), Apple's `container` tool on Apple silicon (`container run`),
+and other OCI runtimes such as containerd with `nerdctl` or Rancher Desktop.
 
-On a non-x64 host keep `platform: linux/amd64`; remove that line on x64.
+## Docker compose (named volume + healthcheck)
 
 ```yaml
 services:
   sqldb:
-    image: sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-    platform: linux/amd64
+    image: mcr.microsoft.com/mssql/azure-sql-db-server:latest
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}"
@@ -96,7 +129,7 @@ the database and seed it:
 
 ```bash
 docker compose exec sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;"
+  -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
 docker compose exec -T sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
   -d appdb -i /path/in/container/seed.sql
 ```
@@ -110,7 +143,8 @@ docker compose exec -T sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C
 ## Do not
 
 - Do not use `mcr.microsoft.com/mssql/server`.
-- Do not add `--platform` unconditionally; gate it on a non-x64 host.
+- Do not add `--platform`; the runtime selects the native image for the host.
+- Do not add a registry sign-in before `docker run`; the image is public.
 - Do not assume `appdb` exists after `docker run`; provision it (see
   `connection-model.md`).
 - Do not rely on a seed directory; the image does not auto-run init SQL.

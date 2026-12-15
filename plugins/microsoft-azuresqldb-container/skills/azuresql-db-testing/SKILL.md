@@ -5,7 +5,7 @@ description: "Use when integration tests start the Azure SQL Database container 
 
 # Integration tests on the Azure SQL Database container with Testcontainers
 
-Write integration tests that start a **real Azure SQL Database container** (Private Preview)
+Write integration tests that start a **real Azure SQL Database container** (public preview)
 from code, provision `appdb`, run the test against it, and tear the container
 down. This is the **Azure SQL engine**, not the SQL Server image.
 
@@ -20,43 +20,46 @@ the container.
 ## Use the right image (interception point)
 
 - USE this engine image:
-  `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`
+  `mcr.microsoft.com/mssql/azure-sql-db-server:latest`
 - Do **NOT** use the Testcontainers `MsSql` preset / `MsSqlContainer` module, which
   pulls `mcr.microsoft.com/mssql/server` (the SQL Server image). Start the engine image
   above from a **generic container** instead.
 - Verify identity once running: `SELECT SERVERPROPERTY('EngineEdition')` returns **5**,
   `SERVERPROPERTY('Edition')` returns **'SQL Azure'**.
-- Image is x64 only. On a non-x64 host set the container platform to `linux/amd64`
-  (each language exposes this differently; see the snippets).
+- The image has native `linux/amd64` and `linux/arm64` variants and the container runtime
+  picks the one that matches the host, so do not pass `--platform` or set a platform on the
+  container in test code. On an ARM64 host the native image does not yet have full-text
+  search, PolyBase Parquet or extensibility runtimes; those are x64 only for now.
 
 For full engine detail (readiness, vectors, troubleshooting) see the **azuresql-db-container** skill.
 
-## The image is private: let Testcontainers pull it
+## The image is public: Testcontainers pulls it without a sign-in
 
-The registry is private during Private Preview, so Testcontainers cannot pull the image
-until Docker is authenticated. Sign in once (or pre-pull) on the machine that runs the
-tests, before the test host tries to start the container:
+The image is public on Microsoft Container Registry. There is nothing to sign up for and no
+`docker login`, on a workstation or in CI, so Testcontainers can pull the image with no
+registry credentials. A pull before the test run is optional:
 
 ```bash
-docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io   # shared pull-only Private Preview creds
-docker pull sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest   # optional warm pull
+docker pull mcr.microsoft.com/mssql/azure-sql-db-server:latest   # optional warm pull
 ```
 
-Get the pull credentials by signing up at https://aka.ms/sqldbcontainerpreview-signup;
-they may rotate, and the registry and tag are provisional during Private Preview. In CI,
-run `docker login` as a step before the tests (see **azuresql-db-ci**).
+`latest` is a moving tag, and the same `docker pull` refreshes the copy on disk. Do not add
+registry authentication to the test code or a `docker login` step before the tests.
 
 ## Four facts that bite every test setup
 
 1. **The container is NOT ready when it starts.** The engine needs seconds to come up.
-   You MUST attach a wait strategy (log message, port, or a `SELECT 1` command wait) so
-   the test does not connect before the engine answers. Do not `sleep` a fixed amount.
+   You MUST attach a wait strategy so the test does not connect before the engine answers.
+   Use a `SELECT 1` command wait, as every recipe here does: early connections hit
+   transient errors, so a listening port is not yet an engine that answers queries.
+   Do not `sleep` a fixed amount.
 2. **The engine does NOT auto-create databases.** After the wait passes, run
    `CREATE DATABASE appdb` on a **master** connection before any test connects with
    `Database=appdb`. Testcontainers gives you a container, not a database.
-3. **Avoid `USE` to switch databases.** In a user-database session `USE` returns
-   `Msg 40508`, exactly as in Azure SQL in the cloud. Select the database in the
-   connection string (`Database=appdb`). A `master` connection is for provisioning only.
+3. **`USE` cannot switch databases here.** Naming another database returns `Msg 40508`,
+   from a user-database session and from a `master` connection alike, exactly as in Azure
+   SQL Database in the cloud. Always select the target database in the connection string
+   (`Database=appdb`, or `-d appdb` for sqlcmd). A `master` connection is for provisioning only.
 4. **Map the port; do not assume 1433 on the host.** Testcontainers binds container port
    1433 to a random free host port. Read the mapped host port back and build the
    connection string from it, so parallel suites do not collide.
@@ -66,10 +69,10 @@ run `docker login` as a step before the tests (see **azuresql-db-ci**).
 1. Build a generic container from the engine image with `ACCEPT_EULA=Y` and a complex
    `MSSQL_SA_PASSWORD` (read from the environment, never a literal in test code; at least 8 characters using
    at least three of upper case, lower case, digits, and symbols). Expose container port
-   1433. On a non-x64 host, set the image platform to `linux/amd64`.
+   1433. Set no image platform; the container runtime picks the variant that matches the host.
 2. Attach a **wait-for-ready** strategy so `Start` returns only once the engine answers.
 3. Provision `appdb` on a master connection (a `SELECT 1` plus
-   `IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;`).
+   `IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;`).
 4. Build the connection string from the mapped host port and hand it to the test:
    `Server=localhost,<mappedPort>;Database=appdb;User Id=sa;Password=<sa-password>;TrustServerCertificate=true`.
    House style spells the keywords `User Id=` / `Password=` / `Database=`; `Uid=` / `Pwd=` are
@@ -137,7 +140,9 @@ A missing command, an older version, or a nonzero version check is a prerequisit
 - Do not assume `appdb` exists; provision it on a master connection first.
 - Do not hardcode host port 1433; read the mapped port and build the string from it.
 - Do not use `USE appdb` to switch databases; put it in the connection string.
-- Do not call a non-x64 host "supported", and do not pass the vector dimension as a bind parameter.
+- Do not add registry authentication or a container platform setting; the image is public and
+  the runtime selects the native image for the host.
+- Do not pass the vector dimension as a bind parameter.
 
 ## References
 

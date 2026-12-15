@@ -142,6 +142,7 @@ SELECT TOP ({{TopN}})
     , req.wait_type
     , req.wait_time                                         AS wait_time_ms
     , req.wait_resource
+    , DB_NAME(req.database_id)                              AS database_name
     , OBJECT_NAME(st.objectid, st.dbid)                     AS object_name
     , req.query_hash
     , req.query_plan_hash
@@ -176,18 +177,67 @@ SELECT TOP ({{TopN}})
     , qs.max_physical_reads
     , qs.last_physical_reads
     , qs.last_execution_time
-    , DB_NAME(st.dbid)                                          AS database_name
-    , OBJECT_NAME(st.objectid, st.dbid)                         AS object_name
+    , DB_NAME(TRY_CAST(pa.value AS INT))                        AS database_name
+    , OBJECT_NAME(st.objectid, st.dbid)                         AS object_name   -- NULL for ad hoc and prepared statements
+    , LEFT(SUBSTRING(st.text, qs.statement_start_offset / 2 + 1,
+        (CASE WHEN qs.statement_end_offset = -1 THEN DATALENGTH(st.text) ELSE qs.statement_end_offset END
+         - qs.statement_start_offset) / 2 + 1), 200)            AS statement_text
     , qs.query_hash
     , qs.query_plan_hash
     , qs.plan_handle     -- use dm_exec_query_plan(plan_handle) on individual top offenders
 FROM sys.dm_exec_query_stats      AS qs
 CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle)    AS st
+CROSS APPLY sys.dm_exec_plan_attributes(qs.plan_handle) AS pa
 WHERE qs.execution_count    >= {{MinExecutionCount}}
   AND qs.total_physical_reads >= {{MinTotalPhysicalReads}}
   AND qs.last_execution_time >= DATEADD(HOUR, -{{HistoryLookbackHours}}, GETDATE())
-  AND st.dbid = DB_ID()
+  AND pa.attribute = N'dbid'
+  AND TRY_CAST(pa.value AS INT) = DB_ID()   -- the plan's database; the dbid of dm_exec_sql_text is NULL for ad hoc and prepared statements
 ORDER BY qs.total_physical_reads DESC
+OPTION (MAXDOP 1);
+```
+
+## Step 3b: Historical Data IO Consumers — Query Store
+
+```sql
+;WITH Reads AS (
+    SELECT
+          q.query_id
+        , q.object_id
+        , q.query_text_id
+        , COUNT(DISTINCT rs.plan_id)                                AS plan_count
+        , SUM(rs.count_executions)                                  AS total_executions
+        , SUM(rs.avg_physical_io_reads * rs.count_executions)       AS total_physical_reads
+        , MAX(rs.max_physical_io_reads)                             AS max_physical_reads
+        , SUM(rs.avg_logical_io_reads * rs.count_executions)        AS total_logical_reads
+        , MAX(rs.last_execution_time)                               AS last_execution_time
+    FROM sys.query_store_runtime_stats          AS rs
+    JOIN sys.query_store_runtime_stats_interval AS i
+      ON rs.runtime_stats_interval_id = i.runtime_stats_interval_id
+    JOIN sys.query_store_plan                   AS p
+      ON rs.plan_id = p.plan_id
+    JOIN sys.query_store_query                  AS q
+      ON p.query_id = q.query_id
+    WHERE i.end_time >= DATEADD(HOUR, -{{HistoryLookbackHours}}, SYSUTCDATETIME())
+    GROUP BY q.query_id, q.object_id, q.query_text_id
+)
+SELECT TOP ({{TopN}})
+      r.query_id
+    , OBJECT_NAME(r.object_id)                                      AS object_name   -- NULL for ad hoc statements
+    , r.plan_count
+    , r.total_executions
+    , CAST(r.total_physical_reads AS BIGINT)                        AS total_physical_reads
+    , CAST(r.total_physical_reads
+        / NULLIF(r.total_executions, 0) AS DECIMAL(18,1))           AS physical_reads_per_exec
+    , r.max_physical_reads
+    , CAST(r.total_logical_reads AS BIGINT)                         AS total_logical_reads
+    , r.last_execution_time
+    , LEFT(qt.query_sql_text, 200)                                  AS statement_text
+FROM Reads AS r
+JOIN sys.query_store_query_text AS qt
+  ON r.query_text_id = qt.query_text_id
+WHERE r.total_physical_reads > 0
+ORDER BY r.total_physical_reads DESC
 OPTION (MAXDOP 1);
 ```
 
@@ -315,6 +365,7 @@ OPTION (MAXDOP 1);
           req.session_id
         , req.logical_reads
         , req.reads                                             AS physical_reads
+        , DB_NAME(req.database_id)                              AS database_name
         , OBJECT_NAME(st.objectid, st.dbid)                     AS object_name
         , req.query_hash
         , req.query_plan_hash
@@ -333,14 +384,68 @@ SELECT
       r.session_id
     , r.physical_reads
     , r.logical_reads
+    , r.database_name
     , r.object_name
     , r.query_hash
     , CASE WHEN r.plan_xml.exist('//*[local-name()="RelOp"][@PhysicalOp="Table Scan"]') = 1
            THEN 1 ELSE 0 END                                   AS has_table_scan
     , CASE WHEN r.plan_xml.exist('//*[local-name()="RelOp"][@PhysicalOp="Clustered Index Scan"]') = 1
            THEN 1 ELSE 0 END                                   AS has_clustered_index_scan
+    , CASE WHEN r.plan_xml.exist('//*[local-name()="RelOp"][@PhysicalOp="Index Scan"]') = 1
+           THEN 1 ELSE 0 END                                   AS has_index_scan
+    , CASE WHEN r.plan_xml.exist('//*[local-name()="PlanAffectingConvert"]') = 1
+           THEN 1 ELSE 0 END                                   AS has_plan_affecting_convert
 FROM TopIORequests r
-WHERE r.plan_xml.exist('//*[local-name()="RelOp"][@PhysicalOp="Table Scan"]') = 1
-   OR r.plan_xml.exist('//*[local-name()="RelOp"][@PhysicalOp="Clustered Index Scan"]') = 1
+WHERE r.plan_xml.exist('//*[local-name()="RelOp"][@PhysicalOp="Table Scan" or @PhysicalOp="Clustered Index Scan" or @PhysicalOp="Index Scan"]') = 1
+   OR r.plan_xml.exist('//*[local-name()="PlanAffectingConvert"]') = 1
+OPTION (MAXDOP 1);
+```
+
+### Step 6b: The Same Check on Stored Plans (Query Store)
+
+```sql
+;WITH TopStored AS (
+    SELECT TOP ({{TopN}})
+          rs.plan_id
+        , SUM(rs.avg_physical_io_reads * rs.count_executions)   AS total_physical_reads
+        , SUM(rs.count_executions)                              AS total_executions
+    FROM sys.query_store_runtime_stats          AS rs
+    JOIN sys.query_store_runtime_stats_interval AS i
+      ON rs.runtime_stats_interval_id = i.runtime_stats_interval_id
+    WHERE i.end_time >= DATEADD(HOUR, -{{HistoryLookbackHours}}, SYSUTCDATETIME())
+    GROUP BY rs.plan_id
+    HAVING SUM(rs.avg_physical_io_reads * rs.count_executions) > 0
+    ORDER BY SUM(rs.avg_physical_io_reads * rs.count_executions) DESC
+)
+, Plans AS (
+    SELECT
+          q.query_id
+        , t.plan_id
+        , OBJECT_NAME(q.object_id)                              AS object_name
+        , CAST(t.total_physical_reads AS BIGINT)                AS total_physical_reads
+        , t.total_executions
+        , TRY_CAST(p.query_plan AS XML)                         AS plan_xml
+    FROM TopStored             AS t
+    JOIN sys.query_store_plan  AS p ON t.plan_id = p.plan_id
+    JOIN sys.query_store_query AS q ON p.query_id = q.query_id
+)
+SELECT
+      x.query_id
+    , x.plan_id
+    , x.object_name
+    , x.total_physical_reads
+    , x.total_executions
+    , CASE WHEN x.plan_xml.exist('//*[local-name()="RelOp"][@PhysicalOp="Table Scan"]') = 1
+           THEN 1 ELSE 0 END                                   AS has_table_scan
+    , CASE WHEN x.plan_xml.exist('//*[local-name()="RelOp"][@PhysicalOp="Clustered Index Scan"]') = 1
+           THEN 1 ELSE 0 END                                   AS has_clustered_index_scan
+    , CASE WHEN x.plan_xml.exist('//*[local-name()="RelOp"][@PhysicalOp="Index Scan"]') = 1
+           THEN 1 ELSE 0 END                                   AS has_index_scan
+    , CASE WHEN x.plan_xml.exist('//*[local-name()="PlanAffectingConvert"]') = 1
+           THEN 1 ELSE 0 END                                   AS has_plan_affecting_convert
+    , x.plan_xml.value('(//*[local-name()="PlanAffectingConvert"]/@Expression)[1]', 'NVARCHAR(300)') AS convert_expression
+    , x.plan_xml.value('(//*[local-name()="RelOp"][contains(@PhysicalOp, "Scan")]//*[local-name()="Object"]/@Index)[1]', 'NVARCHAR(128)') AS first_scanned_index
+FROM Plans AS x
+ORDER BY x.total_physical_reads DESC
 OPTION (MAXDOP 1);
 ```

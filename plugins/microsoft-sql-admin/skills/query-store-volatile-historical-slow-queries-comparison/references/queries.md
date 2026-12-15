@@ -97,36 +97,45 @@ EXEC sp_executesql @sql;
 Execute this query:
 
 ```sql
+WITH observations AS (
+    SELECT q.query_id, q.query_hash, p.plan_id, rs.runtime_stats_interval_id,
+           rs.count_executions, rs.avg_duration, rs.stdev_duration,
+           rs.min_duration, rs.max_duration, rs.avg_logical_io_reads, rs.avg_cpu_time,
+           SUM(rs.avg_duration * rs.count_executions) OVER (PARTITION BY q.query_id)
+               / SUM(rs.count_executions) OVER (PARTITION BY q.query_id) AS query_mean
+    FROM sys.query_store_query AS q
+    JOIN sys.query_store_plan AS p ON p.query_id = q.query_id
+    JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id
+    WHERE q.is_internal_query = 0 AND rs.execution_type = 0 AND rs.count_executions > 0
+      AND rs.last_execution_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, SYSUTCDATETIME())
+), totals AS (
+    SELECT query_id, query_hash, COUNT(DISTINCT plan_id) AS plans,
+           COUNT(DISTINCT runtime_stats_interval_id) AS intervals,
+           SUM(count_executions) AS executions, MAX(query_mean) AS mean_us,
+           MIN(min_duration) AS min_us, MAX(max_duration) AS max_us,
+           SQRT(SUM(count_executions * (
+               CASE WHEN count_executions = 1 THEN 0 ELSE POWER(stdev_duration, 2) END
+               + POWER(avg_duration - query_mean, 2)
+           )) / SUM(count_executions)) AS sd_us,
+           SUM(avg_logical_io_reads * count_executions) / SUM(count_executions) AS mean_reads,
+           SUM(avg_cpu_time * count_executions) / SUM(count_executions) AS mean_cpu_us
+    FROM observations
+    GROUP BY query_id, query_hash
+    HAVING SUM(count_executions) >= 2 AND MAX(query_mean) > 0
+       AND COUNT(CASE WHEN count_executions > 1 AND stdev_duration IS NULL THEN 1 END) = 0
+)
 SELECT TOP ({{TopN}})
-    q.query_id AS [Query ID],
-    q.query_hash AS [Query Hash],
-    COUNT(DISTINCT p.plan_id) AS [Plan Count],
-    COUNT(rs.runtime_stats_id) AS [Execution Intervals],
-    CAST(MIN(rs.avg_duration / 1000.0) AS NUMERIC(18,1)) AS [Min Avg Duration (ms)],
-    CAST(MAX(rs.avg_duration / 1000.0) AS NUMERIC(18,1)) AS [Max Avg Duration (ms)],
-    CAST(AVG(rs.avg_duration / 1000.0) AS NUMERIC(18,1)) AS [Overall Avg Duration (ms)],
-    CAST(STDEV(rs.avg_duration / 1000.0) AS NUMERIC(18,1)) AS [StdDev Duration (ms)],
-    CAST(
-        CASE WHEN AVG(rs.avg_duration) > 0
-             THEN (STDEV(rs.avg_duration) / AVG(rs.avg_duration)) * 100
-             ELSE 0
-        END AS NUMERIC(18,1)
-    ) AS [Coefficient of Variation %],
-    SUM(rs.count_executions) AS [Total Executions],
-    CAST(AVG(rs.avg_logical_io_reads) AS NUMERIC(18,1)) AS [Avg Logical Reads],
-    CAST(AVG(rs.avg_cpu_time / 1000.0) AS NUMERIC(18,1)) AS [Avg CPU Time (ms)]
-FROM sys.query_store_query q
-INNER JOIN sys.query_store_plan p
-    ON q.query_id = p.query_id
-INNER JOIN sys.query_store_runtime_stats rs
-    ON p.plan_id = rs.plan_id
-INNER JOIN sys.query_store_runtime_stats_interval rsi
-    ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
-  AND q.is_internal_query = 0
-GROUP BY q.query_id, q.query_hash
-HAVING COUNT(rs.runtime_stats_id) >= 2
-ORDER BY [Coefficient of Variation %] DESC
+    query_id AS [Query ID], query_hash AS [Query Hash], plans AS [Plan Count],
+    intervals AS [Execution Intervals], executions AS [Total Executions],
+    CAST(min_us / 1000.0 AS NUMERIC(18,1)) AS [Min Duration (ms)],
+    CAST(max_us / 1000.0 AS NUMERIC(18,1)) AS [Max Duration (ms)],
+    CAST(mean_us / 1000.0 AS NUMERIC(18,1)) AS [Overall Avg Duration (ms)],
+    CAST(sd_us / 1000.0 AS NUMERIC(18,1)) AS [StdDev Duration (ms)],
+    CAST(100.0 * sd_us / mean_us AS NUMERIC(18,1)) AS [Coefficient of Variation %],
+    CAST(mean_reads AS NUMERIC(18,1)) AS [Avg Logical Reads],
+    CAST(mean_cpu_us / 1000.0 AS NUMERIC(18,1)) AS [Avg CPU Time (ms)]
+FROM totals
+ORDER BY sd_us / mean_us DESC, query_id
 OPTION (MAXDOP 1);
 ```
 
@@ -149,7 +158,7 @@ Lookback: {{LookbackMinutes}} minutes
 
 #### Coefficient of Variation (CV%)
 
-CV% measures how much a query's duration varies relative to its average:
+CV% is the population standard deviation of successful execution durations divided by their mean, as a percentage. Step 1 pools the variation within each runtime statistics row and the differences between row means, weighted by executions. A single interval can contain a highly variable query. The lookback includes whole statistics rows whose last execution is in the window. Report execution counts alongside the ranking and distinguish any application-only subset from the full result.
 
 | CV% Range | Interpretation | Likely Causes |
 |-----------|---------------|---------------|
@@ -160,13 +169,11 @@ CV% measures how much a query's duration varies relative to its average:
 #### Plan Count
 
 - **Plan Count = 1**: Single plan used consistently. Variability is not due to plan changes.
-- **Plan Count > 1**: Multiple execution plans detected — strong indicator of **plan regression**
-  or **parameter sniffing**. Flag in the report.
+- **Plan Count > 1**: Compare plan timelines, inputs and waits to test possible explanations.
 
 ### No Results Found (Step 1)
 
-- State: "No queries with significant performance variability were found in Query Store over
-  the last {{LookbackMinutes}} minutes."
+- State that no query had enough captured successful executions and duration data to compute CV in the selected window. The query ranks eligible cases without a minimum CV threshold.
 - Suggest expanding to 1440 minutes (24 hours).
 - Do NOT proceed to Step 2 if no volatile queries are found.
 
@@ -199,7 +206,7 @@ INNER JOIN sys.query_store_runtime_stats rs
 INNER JOIN sys.query_store_runtime_stats_interval rsi
     ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
 WHERE q.query_id = {{QueryId}}
-  AND rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+  AND rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
 ORDER BY rsi.start_time
 OPTION (MAXDOP 1);
 ```
@@ -309,7 +316,7 @@ INNER JOIN sys.query_store_query q
     ON p.query_id = q.query_id
 INNER JOIN sys.query_store_runtime_stats_interval rsi
     ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
   AND q.is_internal_query = 0
 GROUP BY q.query_id, q.query_hash, ws.wait_category_desc
 ORDER BY [Total Wait Time (ms)] DESC
@@ -334,7 +341,7 @@ OPTION (MAXDOP 1);
 ## Step 4: Aborted and Failed Executions
 
 Detects queries that are frequently aborting (timeouts, cancellations) or failing (runtime errors,
-deadlocks). Step 1 filters to successful executions only (`HAVING COUNT(rs.runtime_stats_id) >= 2`) — this step catches
+deadlocks). Step 1 keeps successful executions only (`rs.execution_type = 0`) — this step catches
 what it misses.
 
 Execute this query:
@@ -355,7 +362,7 @@ INNER JOIN sys.query_store_query q
     ON p.query_id = q.query_id
 INNER JOIN sys.query_store_runtime_stats_interval rsi
     ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
   AND rs.execution_type IN (3, 4)   -- 3 = Aborted, 4 = Exception (SQL Server 2017+ / Azure SQL; on SQL 2016, use execution_type_desc filtering instead)
 GROUP BY q.query_id, q.query_hash, rs.execution_type_desc
 HAVING SUM(rs.count_executions) >= 1
@@ -456,7 +463,7 @@ INNER JOIN sys.query_store_query q
     ON p.query_id = q.query_id
 INNER JOIN sys.query_store_runtime_stats_interval rsi
     ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
   AND q.is_internal_query = 0
 GROUP BY q.query_id, q.query_hash
 HAVING AVG(rs.avg_query_max_used_memory) > 0
@@ -477,9 +484,10 @@ No queries with significant memory grants found in the lookback window.
 
 ## Step 7: Parameter Sensitivity Detection
 
-Identifies queries where different parameter values lead to different execution plans — the classic
-**parameter sniffing** problem. When Step 1 shows a query with `Plan Count > 1`, this step reveals
-which plans exist and their performance characteristics.
+When Step 1 shows a query with `Plan Count > 1`, compare the plans' successful executions.
+Query Store aggregates metrics by plan and interval. It does not record the runtime parameter
+value for each execution. A runtime statistics row whose last execution is within the lookback
+can also include earlier executions in that interval.
 
 **Requirements:** Available on all SQL Server versions with Query Store. The query below works by
 correlating multiple plans for the same `query_id` and comparing their performance profiles.
@@ -487,59 +495,54 @@ correlating multiple plans for the same `query_id` and comparing their performan
 Execute this query:
 
 ```sql
-SELECT
-      q.query_id                                                        AS [Query ID]
-    , q.query_hash                                                      AS [Query Hash]
-    , p.plan_id                                                         AS [Plan ID]
-    , p.query_plan_hash                                                 AS [Plan Hash]
-    , p.is_forced_plan                                                  AS [Is Forced]
-    , CAST(SUM(rs.avg_duration * rs.count_executions)
-        / NULLIF(SUM(rs.count_executions), 0) / 1000.0 AS NUMERIC(18,1)) AS [Weighted Avg Duration (ms)]
-    , CAST(SUM(rs.avg_cpu_time * rs.count_executions)
-        / NULLIF(SUM(rs.count_executions), 0) / 1000.0 AS NUMERIC(18,1)) AS [Weighted Avg CPU (ms)]
-    , CAST(SUM(rs.avg_logical_io_reads * rs.count_executions)
-        / NULLIF(SUM(rs.count_executions), 0) AS NUMERIC(18,0))        AS [Weighted Avg Reads]
-    , CAST(AVG(rs.avg_query_max_used_memory * 8.0 / 1024) AS NUMERIC(18,1)) AS [Avg Memory (MB)]
-    , SUM(rs.count_executions)                                          AS [Total Executions]
-    , MIN(rs.first_execution_time)                                      AS [First Seen]
-    , MAX(rs.last_execution_time)                                       AS [Last Seen]
-FROM sys.query_store_query q
-INNER JOIN sys.query_store_plan p
-    ON q.query_id = p.query_id
-INNER JOIN sys.query_store_runtime_stats rs
-    ON p.plan_id = rs.plan_id
-INNER JOIN sys.query_store_runtime_stats_interval rsi
-    ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
-  AND q.is_internal_query = 0
-  AND q.query_id IN (
-      -- Only queries with multiple plans in the lookback window
-      SELECT p2.query_id
-      FROM sys.query_store_plan p2
-      INNER JOIN sys.query_store_runtime_stats rs2 ON p2.plan_id = rs2.plan_id
-      INNER JOIN sys.query_store_runtime_stats_interval rsi2
-          ON rs2.runtime_stats_interval_id = rsi2.runtime_stats_interval_id
-      WHERE rsi2.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
-      GROUP BY p2.query_id
-      HAVING COUNT(DISTINCT p2.plan_id) > 1
-  )
-GROUP BY q.query_id, q.query_hash, p.plan_id, p.query_plan_hash, p.is_forced_plan
-ORDER BY q.query_id, [Weighted Avg Duration (ms)] DESC
+WITH plan_stats AS (
+    SELECT
+          q.query_id                                                        AS [Query ID]
+        , q.query_hash                                                      AS [Query Hash]
+        , p.plan_id                                                         AS [Plan ID]
+        , p.query_plan_hash                                                 AS [Plan Hash]
+        , p.is_forced_plan                                                  AS [Is Forced]
+        , CAST(SUM(rs.avg_duration * rs.count_executions)
+            / NULLIF(SUM(rs.count_executions), 0) / 1000.0 AS NUMERIC(18,1)) AS [Weighted Avg Duration (ms)]
+        , CAST(SUM(rs.avg_cpu_time * rs.count_executions)
+            / NULLIF(SUM(rs.count_executions), 0) / 1000.0 AS NUMERIC(18,1)) AS [Weighted Avg CPU (ms)]
+        , CAST(SUM(rs.avg_logical_io_reads * rs.count_executions)
+            / NULLIF(SUM(rs.count_executions), 0) AS NUMERIC(18,0))        AS [Weighted Avg Reads]
+        , CAST(SUM(rs.avg_query_max_used_memory * rs.count_executions)
+            / NULLIF(SUM(rs.count_executions), 0) * 8.0 / 1024 AS NUMERIC(18,1)) AS [Avg Memory (MB)]
+        , SUM(rs.count_executions)                                          AS [Total Executions]
+        , MIN(rs.first_execution_time)                                      AS [First Seen]
+        , MAX(rs.last_execution_time)                                       AS [Last Seen]
+    FROM sys.query_store_query q
+    INNER JOIN sys.query_store_plan p
+        ON q.query_id = p.query_id
+    INNER JOIN sys.query_store_runtime_stats rs
+        ON p.plan_id = rs.plan_id
+    WHERE rs.last_execution_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, SYSUTCDATETIME())
+      AND rs.execution_type = 0
+      AND q.is_internal_query = 0
+    GROUP BY q.query_id, q.query_hash, p.plan_id, p.query_plan_hash, p.is_forced_plan
+    HAVING SUM(rs.count_executions) > 0
+)
+SELECT [Query ID], [Query Hash], [Plan ID], [Plan Hash], [Is Forced],
+       [Weighted Avg Duration (ms)], [Weighted Avg CPU (ms)], [Weighted Avg Reads],
+       [Avg Memory (MB)], [Total Executions], [First Seen], [Last Seen]
+FROM (
+    SELECT plan_stats.*, COUNT(*) OVER (PARTITION BY [Query ID]) AS plan_count
+    FROM plan_stats
+) AS compared
+WHERE plan_count > 1
+ORDER BY [Query ID], [Weighted Avg Duration (ms)] DESC, [Plan ID]
 OPTION (MAXDOP 1);
 ```
 
 ### Interpreting Step 7 Results
 
-- **Same `Query ID`, different `Plan ID`, large duration gap:** Classic parameter sniffing. The "fast" plan and "slow" plan serve different parameter values. Consider:
-  - `OPTION (RECOMPILE)` for low-frequency queries
-  - `OPTION (OPTIMIZE FOR UNKNOWN)` for generic plan
-  - `sp_query_store_force_plan` to lock in the best plan
-  - Plan guides for targeted plan control
+- **Same query, different plans, large duration gap:** Report the observed times and sample sizes. Compare actual and estimated rows for representative parameter values, the plan shapes, and waits. Compiled parameter values alone do not establish which values were supplied during the measured executions.
 - **Same `Query ID`, different `Plan Hash`:** Structurally different plans — not just recompiles, but genuinely different strategies (e.g., seek vs. scan, nested loop vs. hash join).
-- **One plan has `Is Forced = 1`:** A plan is already forced. Compare its performance to alternatives — if a non-forced plan is faster, the forcing may be counterproductive.
-- **Cross-reference with Step 1:** If a query has high CV% and multiple plans here, parameter sniffing is the likely root cause of the volatility.
+- **One plan has `Is Forced = 1`:** Compare its performance for representative inputs before recommending a change. Different input ranges can benefit from different plans.
+- **Cross-reference with Steps 1–3:** Check which intervals each plan served and whether workload mix, blocking or other waits could explain the difference.
 
 ### No Results Found (Step 7)
 
-No queries with multiple execution plans found in the lookback window. Parameter sniffing
-is unlikely to be a factor.
+No query had successful executions on multiple plans in the window. A single cached plan can still perform differently for different inputs.

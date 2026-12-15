@@ -1,6 +1,6 @@
 ---
 name: authentication-diagnostics
-description: "Use when a login fails (18456, 'Login failed for user'), a user can't open a database, a permission is denied, or an Entra or managed identity login fails. For network errors, use `connectivity-troubleshoot`."
+description: "Review server logins, database users, roles and authentication settings for security risks, or diagnose login failures (18456, 'Login failed for user'), denied database access or permissions, and Entra or managed identity sign-in failures. For network errors, use `connectivity-troubleshoot`."
 user-invocable: true
 ---
 
@@ -319,17 +319,23 @@ WHERE sp.type = 'S'   -- SQL logins only
 > Execute with the SQL query tool. Determines whether SQL Server is configured for
 > Windows Authentication Only or Mixed Mode (Windows + SQL Authentication).
 
-> **Platform:** SQL Server (on-prem / IaaS) and Azure SQL Managed Instance only.
-> Azure SQL Database always supports both SQL and Entra authentication — skip this step.
+> **Platform:** SQL Server (on-prem / IaaS). Azure SQL Database and Managed Instance
+> have platform authentication policies, including optional Microsoft Entra-only
+> authentication; Fabric SQL Database uses Microsoft Entra authentication. Skip
+> this Windows/Mixed Mode probe on those endpoints. A mode flag alone does not
+> establish effective login access.
+>
+> References: [Azure SQL Entra-only authentication](https://learn.microsoft.com/azure/azure-sql/database/authentication-azure-ad-only-authentication)
+> and [Fabric SQL database authentication](https://learn.microsoft.com/fabric/database/sql/authentication).
 
 ```sql
--- Guard: skip on Azure SQL Database (5), Fabric DW (11), and Fabric SQL DB (12) where
--- authentication mode is platform-managed.
+-- Windows/Mixed Mode is a SQL Server setting; other endpoints require their own
+-- authentication-policy checks, not a claim that SQL passwords always work.
 DECLARE @EngineEdition INT = CAST(SERVERPROPERTY('EngineEdition') AS INT);
 
-IF @EngineEdition IN (5, 11, 12)
+IF @EngineEdition NOT IN (1, 2, 3, 4)
 BEGIN
-    SELECT 'Skipped — authentication mode is platform-managed on Azure SQL Database / Fabric. Both SQL and Entra authentication are always supported.' AS skip_reason;
+    SELECT 'Skipped — verify the supported authentication methods and policies for this endpoint. Azure SQL can enforce Microsoft Entra-only authentication; Fabric SQL Database uses Microsoft Entra authentication.' AS skip_reason;
     RETURN;
 END
 
@@ -342,8 +348,8 @@ SELECT
       END                                           AS authentication_mode
     , @AuthMode                                     AS is_windows_only
     , CASE @AuthMode
-        WHEN 1 THEN 'SQL logins will fail — only Windows/Kerberos/NTLM authentication is accepted'
-        WHEN 0 THEN 'Both Windows and SQL authentication are accepted'
+        WHEN 1 THEN 'This Windows-only mode disables SQL authentication; verify the supported identity path for this server'
+        WHEN 0 THEN 'This server mode permits SQL authentication; login state, permissions and other policies still determine access'
       END                                           AS mode_impact
     , (SELECT COUNT(*)
        FROM sys.server_principals
@@ -374,8 +380,8 @@ SELECT
 **What to do:**
 | Finding | Recommendation |
 |---------|----------------|
-| `is_windows_only = 1` and user tries SQL auth | SQL logins are rejected. Either switch to Windows/Entra auth or change server to Mixed Mode (requires restart) |
-| `mode_mismatch_warning` is not empty | Active SQL logins exist that can never authenticate — disable them or switch to Mixed Mode |
+| `is_windows_only = 1` and user tries SQL auth | Use an approved supported identity path. Consider a Mixed Mode change only after review and explicit approval; it requires a restart |
+| `mode_mismatch_warning` is not empty | SQL logins exist while Windows-only mode prevents SQL authentication. Confirm intended use before proposing any approved login or mode change |
 | `sql_login_count > 0` in Mixed Mode | Expected. Verify password policies are enforced (Step 3) |
 | `entra_login_count > 0` | Entra authentication is configured. Proceed to Step 7 for detailed validation |
 
@@ -384,10 +390,26 @@ SELECT
 ### Step 5: Database User Mapping and Orphan Detection
 
 > Execute with the SQL query tool. Identifies database-level users, their authentication
-> type, and detects orphaned users (users that have no matching server login).
+> type, and identifies potential missing instance-login mappings. Missing visible
+> metadata alone does not prove an orphan or authorize a user/login change.
 
 > **Platform:** All platforms. This is the primary authentication check for Azure SQL Database
 > and Fabric SQL Database where server-level views are not available.
+
+> **Scope:** `sys.database_principals` describes only the database you are connected to. When the
+> question is about the server, or about more than one database, run this step in every online user
+> database the login can enter and report the database beside each user: an orphaned user in another
+> database is invisible from this one. On SQL Server and Managed Instance, list them with
+> `SELECT name FROM sys.databases WHERE database_id > 4 AND state = 0 AND HAS_DBACCESS(name) = 1`,
+> then `USE` each one or connect to it.
+
+Interpret `authentication_type` using the [documented catalog values](https://learn.microsoft.com/sql/relational-databases/system-catalog-views/sys-database-principals-transact-sql):
+0 is `NONE`, 1 `INSTANCE`, 2 `DATABASE`, 3 `WINDOWS`, and 4 `EXTERNAL`.
+The [SQL Server orphan-user diagnostic](https://learn.microsoft.com/sql/sql-server/failover-clusters/troubleshoot-orphaned-users-sql-server)
+applies to instance-authenticated users. Contained users and users created without
+a login do not need a server-login SID match. Windows users can obtain access
+through group membership; do not classify them as orphaned from an individual
+SID lookup. Verify metadata visibility and the intended mapping before repair.
 
 ```sql
 DECLARE @EngineEdition INT = CAST(SERVERPROPERTY('EngineEdition') AS INT);
@@ -401,38 +423,39 @@ SELECT TOP ({{TopN}})
     , dp.default_schema_name                        AS default_schema
     , dp.sid                                        AS user_sid
     , CASE
+        WHEN dp.authentication_type = 0
+            THEN 'No authentication (for example WITHOUT LOGIN); not a missing-login finding'
         -- Contained database user (authenticates at database level)
         WHEN dp.authentication_type = 2
-            THEN 'Contained user — authenticates directly against this database'
+            THEN 'Contained user — database authentication; no server login required'
+        WHEN dp.authentication_type = 3
+            THEN 'Windows principal — verify group/token membership and the intended login path; no individual SID match does not prove an orphan'
         -- External (Entra / AAD) user
         WHEN dp.authentication_type = 4
             THEN 'External (Entra/AAD) principal'
-        -- Server-login-mapped user — check for orphan
-        WHEN dp.authentication_type = 0
-             AND dp.type IN ('S', 'U', 'G')
+        -- An observed instance-login SID match establishes this mapping only.
+        WHEN dp.authentication_type = 1
+             AND dp.type = 'S'
              AND dp.sid IS NOT NULL
-             AND @EngineEdition NOT IN (5, 11, 12)   -- orphan check only on SQL Server / MI
-             AND NOT EXISTS (
-                 SELECT 1 FROM sys.server_principals sp
-                 WHERE sp.sid = dp.sid
-             )
-            THEN 'ORPHANED — no matching server login found'
-        -- Server-login-mapped, login exists
-        WHEN dp.authentication_type = 0
-             AND dp.type IN ('S', 'U', 'G')
-             AND dp.sid IS NOT NULL
-             AND @EngineEdition NOT IN (5, 11, 12)
+             AND @EngineEdition IN (1, 2, 3, 4, 8)
              AND EXISTS (
                  SELECT 1 FROM sys.server_principals sp
                  WHERE sp.sid = dp.sid
              )
             THEN 'Mapped to server login'
-        -- Azure SQL DB / Fabric — cannot check orphan from user DB context
-        WHEN dp.authentication_type = 0
-             AND dp.type IN ('S', 'U', 'G')
-             AND @EngineEdition IN (5, 11, 12)
-            THEN 'Server-login mapped (orphan check not available from user database)'
-        ELSE ''
+        -- A missing visible login needs confirmation of metadata visibility.
+        WHEN dp.authentication_type = 1
+             AND dp.type = 'S'
+             AND dp.sid IS NOT NULL
+             AND @EngineEdition IN (1, 2, 3, 4, 8)
+             AND NOT EXISTS (
+                 SELECT 1 FROM sys.server_principals sp
+                 WHERE sp.sid = dp.sid
+             )
+            THEN 'Potential orphan — no matching visible server login; verify metadata visibility and intended mapping before any approved repair'
+        WHEN dp.authentication_type = 1
+            THEN 'Instance authentication — server-login mapping not verified on this endpoint/in this database context'
+        ELSE 'Authentication mechanism not classified here; verify endpoint capabilities'
       END                                           AS mapping_status
     , (SELECT COUNT(*)
        FROM sys.dm_exec_sessions s
@@ -454,12 +477,14 @@ WHERE dp.type IN (
 AND dp.name NOT IN ('dbo', 'guest', 'INFORMATION_SCHEMA', 'sys')
 ORDER BY
     CASE
-        WHEN dp.authentication_type = 0
-             AND @EngineEdition NOT IN (5, 11, 12)
+        WHEN dp.authentication_type = 1
+             AND dp.type = 'S'
+             AND dp.sid IS NOT NULL
+             AND @EngineEdition IN (1, 2, 3, 4, 8)
              AND NOT EXISTS (
                  SELECT 1 FROM sys.server_principals sp WHERE sp.sid = dp.sid
              )
-        THEN 0  -- orphans first
+        THEN 0  -- potential instance-login mapping issues first
         ELSE 1
     END,
     dp.name
@@ -467,19 +492,20 @@ ORDER BY
 ```
 
 **Key columns:**
-- `mapping_status` — indicates whether the user is mapped, orphaned, contained, or external
-- `authentication_type` — `NONE` (server-mapped), `DATABASE` (contained), `EXTERNAL` (Entra)
+- `mapping_status` — reports the authentication mechanism and observed or unverified mapping; a potential orphan requires confirmation
+- `authentication_type` — `NONE` (no authentication), `INSTANCE` (instance authentication), `DATABASE` (contained), `WINDOWS`, or `EXTERNAL` (Entra)
 - `role_memberships` — all database roles the user belongs to
 - `active_session_count` — currently active sessions for this principal
 
 **What to do:**
 | Finding | Recommendation |
 |---------|----------------|
-| `ORPHANED` user | No matching server login. Remap: `ALTER USER [username] WITH LOGIN = [loginname]` or drop if no longer needed |
-| Contained user (`DATABASE` auth type) | Authenticates at database level — verify password policy is enforced. On Azure SQL DB, this is the default pattern |
+| `Potential orphan` | No matching login is visible. Verify catalog visibility and intended instance authentication; propose a scoped repair only after confirming the mapping and obtaining approval. Do not drop or remap a user from this observation alone |
+| Contained user (`DATABASE` auth type) | Authenticates at database level; verify the database and intended access. A server-login SID match is not required |
+| `NONE` or `WINDOWS` auth type | Without-login principals and Windows group-based access do not follow the SQL instance-login orphan test; verify their intended use and identity path |
 | User exists but `active_session_count = 0` | User is not currently connected — may be legitimate or stale. Cross-reference with application team |
 | User has no `role_memberships` | User has no role-based permissions — may rely on explicit grants (check Step 6) or may effectively have no access |
-| Login failed but user exists here | Check the login status (Step 2) and permissions (Step 6) |
+| Login failed but user exists here | First identify the authentication mechanism. Use Step 2 only for an applicable instance login; check database/identity permissions for contained or external users |
 
 ---
 

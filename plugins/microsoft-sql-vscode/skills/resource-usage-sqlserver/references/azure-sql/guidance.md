@@ -40,8 +40,12 @@ scales, not comparable, and either in the 70 to 100 range flattens throughput. O
 database the headline is
 `avg_dtu_percent = MAX(avg_cpu_percent, avg_data_io_percent, avg_log_write_percent)`.
 
-A local container has no such summary. Order the plan cache on the metric itself, never on a
-worker-time-to-elapsed ratio, which silently drops the queries you want:
+A local container has no such summary, but it keeps the engine's own CPU history: the
+`RING_BUFFER_SCHEDULER_MONITOR` query (Step 1 of `references/queries-sqlserver.md`) runs there
+unchanged and gives SQL and other-process CPU per minute. For which statements used the CPU, read
+Query Store first: it is on by default in a new database and outlasts the plan cache, which a
+small container can empty within minutes. If you do read the plan cache, order it on the metric
+itself, never on a worker-time-to-elapsed ratio, which silently drops the queries you want:
 
 ```sql
 SELECT TOP 20 qs.total_worker_time, qs.execution_count,
@@ -72,8 +76,16 @@ WHERE wait_type IN ('LOG_RATE_GOVERNOR', 'POOL_LOG_RATE_GOVERNOR', 'INSTANCE_LOG
 ```
 
 A local container has no log rate governor, so this returns nothing there however hard it is
-pushed, and a saturated container log surfaces as `WRITELOG`. Empty locally says nothing about the
-cloud.
+pushed, and a saturated container log surfaces as `WRITELOG` together with
+`PREEMPTIVE_OS_FLUSHFILEBUFFERS` (on Linux the flush itself is the larger half: add the two).
+Query Store wait statistics do not show it, because the wait is taken by `COMMIT`, which is not a
+tracked statement; read `sys.dm_os_wait_stats`, the file stats above and the per-database
+`Log Flushes/sec` and `Log Flush Wait Time` counters in `sys.dm_os_performance_counters` (running
+totals, the second in milliseconds). When a job's statement durations in Query Store add up to far
+less than its elapsed time, the rest was spent between statements, usually in commits: compare
+the database's `Log Flush Wait Time` and the log file's write count with the job's elapsed time
+and its number of transactions. More CPU or memory does not shorten that wait. Empty locally says
+nothing about the cloud.
 
 ## 4. Memory
 
@@ -161,9 +173,10 @@ Rows land every 15 seconds and reach back about an hour; an older incident needs
 `sys.resource_stats` in the logical server's `master`, 5 minute granularity over 14 days. After the
 fix that column falls and the others do not move.
 
-In a local container both return `Msg 208` and nothing substitutes, so the check is the step 2 plan
-cache query and the step 3 file stats run twice across the change: the heaviest
-`total_worker_time` drops, or `io_stall_write_ms` does. An empty cloud-only result is not health.
+In a local container both return `Msg 208`, so the check is the step 2 CPU evidence (the scheduler
+ring buffer, Query Store or the plan cache query) and the step 3 file stats run twice across the
+change: the heaviest CPU consumer drops, or `io_stall_write_ms` does. An empty cloud-only result
+is not health.
 
 ## Do not
 

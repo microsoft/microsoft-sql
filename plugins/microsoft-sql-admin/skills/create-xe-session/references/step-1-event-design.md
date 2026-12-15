@@ -8,7 +8,7 @@
 | High-CPU statements | statement completion | CPU time |
 | High logical reads | statement completion | logical reads |
 | Procedure call totals | RPC completion | duration/CPU/reads |
-| Statements inside procedures | SQL/SP statement completion | object or statement |
+| Statements inside procedures | SP statement completion | object or statement |
 | Errors | error-reporting events | severity/error number |
 | Deadlocks | deadlock report event | normally no text predicate |
 | Wait analysis | wait events | wait type and duration |
@@ -44,7 +44,9 @@ Rules:
 - Use returned descriptions to determine units.
 - Do not assume all duration or CPU fields use the same units.
 - For general query completion, normally include both `sql_statement_completed` and
-  `sp_statement_completed`.
+  `sp_statement_completed`. A statement sent in a batch raises only `sql_statement_completed`; a
+  statement inside a procedure, a trigger, or dynamic SQL (`sp_executesql`, `EXEC` of a string)
+  raises only `sp_statement_completed`.
 - For statements inside one specific stored procedure, use the validated statement event and
   object/statement predicates.
 - Use `rpc_completed` only for all-up stored procedure call metrics.
@@ -100,6 +102,16 @@ ADD EVENT sqlserver.sql_statement_completed(
             [statement], N'%{{EscapedStatementPattern}}%')
     )
 ),
+ADD EVENT sqlserver.sp_statement_completed(
+    ACTION(
+        {{ValidatedActions}}
+    )
+    WHERE (
+        [duration] > ({{ValidatedDuration}})
+        AND [sqlserver].[like_i_sql_unicode_string](
+            [statement], N'%{{EscapedStatementPattern}}%')
+    )
+)
 ```
 
 Omit the `ACTION` block when no action is necessary. Never execute unresolved placeholders.

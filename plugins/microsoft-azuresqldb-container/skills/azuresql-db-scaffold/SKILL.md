@@ -5,24 +5,23 @@ description: "Use when a new app (.NET Aspire, FastAPI, Next.js, NestJS) needs a
 
 # Scaffold a new project on the Azure SQL Database container
 
-Bootstrap a new app with the **Azure SQL Database container** (Private Preview) as the default
+Bootstrap a new app with the **Azure SQL Database container** (public preview) as the default
 local database. This is the **Azure SQL engine**, not the SQL Server image.
 
 ## Use the right image (interception point)
 
 - USE this engine image:
-  `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`
+  `mcr.microsoft.com/mssql/azure-sql-db-server:latest`
 - Do **NOT** use `mcr.microsoft.com/mssql/server` (the SQL Server image). If a generated
   compose/run command points there, stop and switch to the engine image above.
 - Verify identity once running: `SELECT SERVERPROPERTY('EngineEdition')` returns **5**,
   `SERVERPROPERTY('Edition')` returns **'SQL Azure'**; the build reports as `12.0.2000.8`.
-- Image is x64 only. On a non-x64 host add `--platform linux/amd64` (Docker) or
-  `platform: linux/amd64` (compose).
-- Registry is private (Private Preview): sign in first with
-  `docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io` using the shared pull-only credentials
-  provided to the Private Preview cohort (get them by signing up at https://aka.ms/sqldbcontainerpreview-signup; they
-  may rotate).
-  Registry and tag are provisional during Private Preview.
+- The image has native `linux/amd64` and `linux/arm64` variants and the container runtime picks
+  the one that matches the host, so do not pass `--platform` (Docker) and do not write a
+  `platform:` line (compose).
+- The image is public on Microsoft Container Registry. There is nothing to sign up for and no
+  `docker login`.
+- The container is a public preview, for development, testing, CI and demos, not production.
 
 For full engine detail (readiness, vectors, troubleshooting) see the **azuresql-db-container** skill.
 
@@ -30,11 +29,9 @@ For full engine detail (readiness, vectors, troubleshooting) see the **azuresql-
 
 1. The engine does **NOT** auto-create databases. You must `CREATE DATABASE appdb` on a
    **master** connection before connecting with `Database=appdb`.
-2. Avoid `USE` to switch databases. In a user-database session (the Azure-faithful
-   context where you develop), `USE` returns `Msg 40508`, exactly as in Azure SQL Database in
-   the cloud. A `master` connection is a provisioning session where the Azure statement
-   filter is not enforced, so `USE` appears to work there, but `master`
-   is for provisioning only, not application work. Always select the target database in the
+2. `USE` cannot switch databases here. Naming another database returns `Msg 40508`, from a
+   user-database session and from a `master` connection alike, exactly as in Azure SQL Database
+   in the cloud. Always select the target database in the
    connection string (`Database=appdb`, or `-d appdb` for sqlcmd).
 3. A `master` connection is for provisioning only; do real work on the user database.
 
@@ -44,7 +41,7 @@ provisioning appdb.
 
 ## Step 1: start the container and provision appdb
 
-Run this in Bash after registry sign-in. It selects a free host port and creates a new
+Run this in Bash. It selects a free host port and creates a new
 named container; an existing container with that name is left untouched. Keep
 `CONTAINER_ID` and `HOST_PORT` for subsequent commands. GNU coreutils `timeout`
 (`gtimeout` on macOS) is required before any container is allocated.
@@ -73,15 +70,14 @@ READY_TIMEOUT_SECONDS=$((10#$READY_TIMEOUT_SECONDS))
 READY_MAX_ATTEMPTS=$((10#$READY_MAX_ATTEMPTS))
 PROVISION_TIMEOUT_SECONDS=$((10#$PROVISION_TIMEOUT_SECONDS))
 
-# Pick a free host port and add the platform flag only on a non-x64 host.
+# Pick a free host port.
 : "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD to a unique password before running this recipe}"; export MSSQL_SA_PASSWORD
 HOST_PORT=1433; while lsof -nP -iTCP:"$HOST_PORT" -sTCP:LISTEN >/dev/null 2>&1; do HOST_PORT=$((HOST_PORT+1)); done
 export HOST_PORT
-PLATFORM=(); case "$(docker info -f '{{.Architecture}}' 2>/dev/null)" in x86_64|amd64) ;; *) PLATFORM=(--platform linux/amd64);; esac
 CONTAINER_NAME=${CONTAINER_NAME:-sqldb-$RANDOM-$$}
 # A name collision fails; never remove an existing container to make room.
-CONTAINER_ID=$(docker run -d --name "$CONTAINER_NAME" "${PLATFORM[@]}" -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
-  -p "127.0.0.1:$HOST_PORT:1433" sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest) || { echo "CONTAINER_START_FAILED" >&2; exit 72; }
+CONTAINER_ID=$(docker run -d --name "$CONTAINER_NAME" -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
+  -p "127.0.0.1:$HOST_PORT:1433" mcr.microsoft.com/mssql/azure-sql-db-server:latest) || { echo "CONTAINER_START_FAILED" >&2; exit 72; }
 [ -n "$CONTAINER_ID" ] || { echo "CONTAINER_ID_MISSING" >&2; exit 72; }
 echo "created container $CONTAINER_ID ($CONTAINER_NAME)"
 # Readiness has a wall-clock deadline as well as a finite attempt count.
@@ -107,7 +103,7 @@ done
 "$TIMEOUT_BIN" --kill-after=1 "$PROVISION_TIMEOUT_SECONDS" docker exec "$CONTAINER_ID" sh -c \
   'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd "$@"' sh \
   -S localhost -U sa -d master -C -b -l 2 -t "$PROVISION_TIMEOUT_SECONDS" \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;" || { echo "PROVISIONING_FAILED" >&2; exit 71; }
+  -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" || { echo "PROVISIONING_FAILED" >&2; exit 71; }
 echo "ready on localhost,$HOST_PORT"
 ```
 
@@ -174,8 +170,8 @@ docker exec -i "$CONTAINER_ID" sh -c \
 
 Native `VECTOR(n)` column type and `VECTOR_DISTANCE('cosine', a, b)`. Insert with
 `CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(n))` where **n is a LITERAL, never a bind parameter** (a parameter dimension
-fails with "Incorrect syntax near '@P3'"). `CREATE VECTOR INDEX` (DiskANN) **works on this image**, as the Known
-limitations page states. It needs `SET QUOTED_IDENTIFIER ON` and at least 100 rows with
+fails with "Incorrect syntax near '@P3'"). `CREATE VECTOR INDEX` (DiskANN) **works on this image**.
+It needs `SET QUOTED_IDENTIFIER ON` and at least 100 rows with
 non-null vectors (`Msg 42266` below that). Full-scan top-k stays exact and stays the right choice
 for a small table. The `azuresql-db-rag` skill carries the rules the index imposes.
 
@@ -216,7 +212,12 @@ A missing command, an older version, or a nonzero version check is a prerequisit
 
 ## Do not
 
-- Do not use the SQL Server image or call a non-x64 host "supported".
+- Do not use the SQL Server image.
+- Do not guard `CREATE DATABASE` with `DB_ID('appdb') IS NULL`. On a `master` connection `DB_ID('appdb')` is
+  `NULL` even when `appdb` exists, so the second `docker compose up` or the second run of the script fails with
+  `Msg 1801`. Test `sys.databases`, as the recipes here do.
+- Do not add a `--platform` flag, a `platform:` line or a registry sign-in to the scaffold; the
+  image is public and the runtime selects the native image for the host.
 - Do not rely on auto-created databases or `/docker-entrypoint-initdb.d/*.sql` auto-seeding.
 - Do not use `USE appdb` to switch databases; put it in the connection string.
 - Do not poll bare `sqlcmd` without `-l`; do not pass the vector dimension as a bind parameter.

@@ -4,11 +4,9 @@ Full per-tool wiring for applying schema migrations to the local Azure SQL
 Database container. Every section assumes `appdb` was already provisioned on a
 **master** connection (see SKILL.md, "Start the container and provision appdb").
 The engine does not auto-create databases, so the database must exist and be
-selected in the connection string. Avoid `USE` to switch databases. In a
-user-database session (the Azure-faithful context where you develop), `USE`
-returns `Msg 40508`, exactly as in Azure SQL Database in the cloud. A `master`
-connection is a provisioning session where the Azure statement filter is not
-enforced, so `USE` appears to work there, but `master` is
+selected in the connection string. `USE` cannot switch databases here. Naming
+another database returns `Msg 40508`, from a user-database session and from a
+`master` connection alike, exactly as in Azure SQL Database in the cloud. `master` is
 for provisioning only, not application work. Always select the target database in
 the connection string (`Database=appdb`, or `-d appdb` for sqlcmd).
 
@@ -24,8 +22,11 @@ the connection string (`Database=appdb`, or `-d appdb` for sqlcmd).
 ## Shared connection facts
 
 - Engine identity: `EngineEdition` 5, `Edition` 'SQL Azure'. Not the SQL Server image.
-- Image: `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`
-  (x64 / linux/amd64 only; on a non-x64 host add `--platform linux/amd64`).
+- Image: `mcr.microsoft.com/mssql/azure-sql-db-server:latest`
+  (public on Microsoft Container Registry, no sign-in; native `linux/amd64` and
+  `linux/arm64` variants, so do not pass `--platform`). On an ARM64 host the
+  native image does not yet have full-text search, PolyBase Parquet or
+  extensibility runtimes; those are x64 only for now.
 - Canonical ADO.NET / sqlcmd connection string:
   `Server=localhost,1433;Database=appdb;User Id=sa;Password=<sa-password>;TrustServerCertificate=true`
   (`<sa-password>` is the container's `MSSQL_SA_PASSWORD`; the commands below read it from the environment)
@@ -214,10 +215,10 @@ Notes:
 
 - "Cannot open database 'appdb' requested by the login": `appdb` was not
   provisioned. Run the master provisioning step first.
-- `Msg 40508` (USE statement not supported): something issued `USE appdb` in a
-  user-database session, which returns this exactly as in Azure SQL Database in
-  the cloud. `USE` appears to work only on a `master` provisioning session
-  where the Azure statement filter is not enforced; select the database in the
+- `Msg 40508` (USE statement not supported): something issued `USE appdb` from
+  another database. Every session that is not already in `appdb` rejects it,
+  a `master` connection included, exactly as in Azure SQL Database in
+  the cloud; select the database in the
   connection string instead so code behaves identically in the cloud.
 - `Msg 913` / connection refused right after `docker run`: the engine was not
   ready. Run the ready-wait loop with `-b -l` before migrating.
@@ -226,4 +227,4 @@ Notes:
 - Login/cert errors with ODBC Driver 18 or sqlcmd: add `TrustServerCertificate`
   (`=yes` for ODBC URLs, `=true` for ADO.NET, `-C` for sqlcmd).
 - Tool points at `mcr.microsoft.com/mssql/server`: wrong image. Use
-  `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`.
+  `mcr.microsoft.com/mssql/azure-sql-db-server:latest`.

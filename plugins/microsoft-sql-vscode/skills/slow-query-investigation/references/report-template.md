@@ -18,14 +18,13 @@ Lookback: {{LookbackMinutes}} minutes
 
 ### Overview
 
-{{If Step 1 returned no volatile queries:}}
-"No queries with significant performance variability were found in Query Store
-over the last {{LookbackMinutes}} minutes. This could mean the issue is not
-currently occurring, or the lookback window needs to be expanded."
+{{If Step 1 returned no rows:}}
+"Query Store had insufficient successful execution data to rank queries by CV
+over the last {{LookbackMinutes}} minutes."
 {{STOP HERE — skip remaining sections. Suggest expanding lookback to 1440 minutes (24 hours).}}
 
 {{If volatile queries were found:}}
-"{{count}} queries with significant performance variability were identified.
+"{{count}} queries are shown in descending order of execution-duration variability.
 The dominant wait category is **{{dominant category}}**, indicating
 {{1-sentence assessment of the situation}}."
 
@@ -74,7 +73,7 @@ The dominant wait category is **{{dominant category}}**, indicating
 #### Query ID: {{query_id}}
 | Plan ID | Forced? | Avg Duration (ms) | Avg CPU (ms) | Avg Reads | Executions | Avg Rows |
 |---------|---------|-------------------|--------------|-----------|------------|----------|
-{{If the fastest plan is 3× faster than the slowest plan, flag as "confirmed parameter sniffing."}}
+{{Report the ratio of execution-weighted mean durations and execution counts for both plans. If runtime inputs are unknown, label parameter sensitivity a hypothesis and identify the evidence needed to test it.}}
 {{If only one plan per query: omit this section entirely.}}
 
 ---
@@ -159,7 +158,7 @@ Next steps:
 State: **"Plan regression detected. {{count}} queries show recent performance degradation of {{max_factor}}× compared to their historical baseline. This is a primary cause of intermittent slowness."**
 
 Next steps:
-1. Cross-reference with Step 4 — if the regressed query also has multiple plans, this is likely parameter sniffing
+1. Cross-reference with Step 4. Check which plans actually ran around the regression and whether the inputs or waits changed.
 2. Use read-only execution-weighted historical Query Store comparison using the host SQL tools to pinpoint exactly when the regression started
 3. Use read-only Query Store inventory using the host SQL tools to identify the best historical plan and generate `sp_query_store_force_plan` commands
 4. Review Step 4 across all returned queries for a broader view of plan instability
@@ -170,15 +169,15 @@ Next steps:
    
 ```
 
-### If Parameter Sniffing is detected (Step 4):
+### If Step 4 finds a plan performance gap:
 
-State: **"Parameter sniffing is causing plan instability. Queries compile plans optimized for one parameter value that perform poorly for other values, leading to intermittent slowness."**
+Report the observed plans, their execution counts and mean durations. State whether representative runtime evidence ties the slowdown to specific inputs. If that evidence is missing, explain how to collect it.
 
 Next steps:
-1. Compare per-plan performance — if the fastest plan is > 3× faster than the slowest, this is confirmed parameter sniffing
+1. Compare representative inputs, actual and estimated rows, plan shape, and waits.
 2. Review the complete Step 4 result set to see all multi-plan queries in scope
-3. Remediation options to recommend (in order of preference; each only after explicit user confirmation):
-   - **Force a good plan**: `EXEC sp_query_store_force_plan @query_id = {{id}}, @plan_id = {{best_plan}};`
+3. Once the cause is supported, consider remedies that fit the workload (each only after explicit user confirmation):
+   - **Force a plan** only after checking performance across representative inputs and completing the forcing check in Step 4: `EXEC sp_query_store_force_plan @query_id = {{id}}, @plan_id = {{validated_plan}};`
    - **Enable Query Store Hints** (SQL Server 2022+ / `Major Version` >= 16 from Step 0): `EXEC sp_query_store_set_hints @query_id = {{id}}, @query_hints = N'OPTION (OPTIMIZE FOR UNKNOWN)';`
    - **RECOMPILE hint**: Add `OPTION (RECOMPILE)` if execution frequency is low
    - **Plan guides**: Use `sp_create_plan_guide` for queries that cannot be modified

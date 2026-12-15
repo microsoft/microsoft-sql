@@ -68,10 +68,14 @@ Cannot find the CREDENTIAL 'https://example.blob.core.windows.net/container/data
 does not exist or you do not have permission.
 ```
 
-The message names the full URL as if it were the credential's own name, because a scoped
-credential for the ad hoc URL form is created with the container URL as its name. `BULK INSERT`
-against the same URL fails with the identical Msg 15151, again through the shared `OPENROWSET`
-layer.
+The message names the full URL as the credential it could not find, but naming a credential after
+the URL does not make this form work in the container: with database scoped credentials named after
+the container URL, the account URL and the full file URL all present, the same statement still
+fails with the same Msg 15151, and a server credential cannot be made at all (`CREATE CREDENTIAL`
+gives Msg 40514, "'CREATE CREDENTIAL' is not supported in this version of SQL Server."). Learn's
+route for storage that is not public is a database scoped credential, SAS or managed identity,
+attached to an external data source, as below. `BULK INSERT` against the same URL fails with the
+identical Msg 15151, again through the shared `OPENROWSET` layer.
 
 An `EXTERNAL DATA SOURCE` can be created and referenced without a credential attached (anonymous
 or public-container access):
@@ -90,7 +94,8 @@ BULK INSERT dbo.t1 FROM 'data.csv' WITH (DATA_SOURCE = 'MyBlob', FIELDTERMINATOR
 SELECT * FROM OPENROWSET(BULK 'data.csv', DATA_SOURCE = 'MyBlob', SINGLE_CLOB) AS x;
 ```
 
-both fail identically, once the host name does not resolve to a reachable endpoint:
+both get past credential resolution and fail at the storage call once the host name does not
+resolve to a reachable endpoint, but they do not report it the same way. `BULK INSERT`:
 
 ```
 Msg 4861, Level 16, State 1, Server SQL Azure, Line 1
@@ -98,11 +103,20 @@ Cannot bulk load because the file "data.csv" could not be opened. Operating syst
 12007(failed to retrieve text for this error. Reason: 15105).
 ```
 
+`OPENROWSET(BULK ...)`, naming the URL it built from `LOCATION` and the relative path:
+
+```
+Msg 4860, Level 16, State 4, Server SQL Azure, Line 1
+Cannot bulk load. The file "https://example.blob.core.windows.net/container/data.csv" does not
+exist or you don't have file access rights.
+```
+
 Operating system error 12007 is a name-resolution failure, not a permission or syntax error: the
 statement got past parsing, past credential resolution, and reached the network layer trying to
-resolve a host, on both `BULK INSERT` and `OPENROWSET(BULK ...)`. So the `DATA_SOURCE` form of both
-statements is wired to Blob Storage on this platform, and a syntactically correct load against a
-real, reachable storage account with a valid credential is the success path.
+resolve a host. Msg 4860 reads like a missing file or a denied right, yet it is also what
+`OPENROWSET` reports for that same unreachable host. So the `DATA_SOURCE` form of both statements
+is wired to Blob Storage on this platform, and a syntactically correct load against a real,
+reachable storage account with a valid credential is the success path.
 
 ## WITH options do not change the outcome
 
@@ -144,11 +158,11 @@ character mode, follows the tool's documented flags.
 ## Recovery model: beside the point
 
 In the local Azure SQL Database container, `ALTER DATABASE <database> SET RECOVERY BULK_LOGGED` is
-accepted with no error, and `sys.databases.recovery_model_desc` reports `BULK_LOGGED` afterward. Do
-not assume the cloud service accepts the same statement, or that it means anything if it does: the
-`BULK INSERT` page's "Log behavior" section states flatly that "Minimal logging isn't supported in
-Azure SQL Database", and the log rate governor below applies regardless of recovery model. That is
-why this skill builds no advice on recovery model at all.
+refused with Msg 40517, "Keyword or statement option 'BULK_LOGGED' is not supported in this version
+of SQL Server.", and `sys.databases.recovery_model_desc` stays `FULL`. A recovery model would not
+help a load anyway: the `BULK INSERT` page's "Log behavior" section states flatly that "Minimal
+logging isn't supported in Azure SQL Database", and the log rate governor below applies regardless
+of recovery model. That is why this skill builds no advice on recovery model at all.
 
 ## The transaction log rate governor
 

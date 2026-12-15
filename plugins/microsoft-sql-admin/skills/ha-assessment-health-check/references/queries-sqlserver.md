@@ -193,7 +193,8 @@ SELECT
     (SELECT MAX(drs.log_send_queue_size)
      FROM sys.dm_hadr_database_replica_states drs
      WHERE drs.replica_id = ar.replica_id) AS max_log_send_queue_kb,
-    -- Authoritative count of databases NOT failover-ready (from WSFC cluster state)
+    -- Count of databases NOT failover-ready (cluster state). An asynchronous-commit replica is never
+    -- SYNCHRONIZED, so it reports every database here; the verdict applies this check to synchronous replicas only
     (SELECT COUNT(*)
      FROM sys.dm_hadr_database_replica_cluster_states drcs
      WHERE drcs.replica_id = ar.replica_id AND drcs.is_failover_ready = 0) AS dbs_not_failover_ready,
@@ -205,6 +206,7 @@ SELECT
         WHEN ars.synchronization_health_desc = 'NOT_HEALTHY'
             THEN 'FAIL: Replica not healthy — failover would lose data'
         WHEN ars.role_desc <> 'PRIMARY'
+             AND ar.availability_mode_desc = 'SYNCHRONOUS_COMMIT'
              AND (SELECT COUNT(*) FROM sys.dm_hadr_database_replica_cluster_states drcs
                   WHERE drcs.replica_id = ar.replica_id AND drcs.is_failover_ready = 0) > 0
             THEN 'FAIL: One or more databases are NOT failover-ready (is_failover_ready = 0) on this replica'
@@ -364,14 +366,15 @@ SELECT
     drs.synchronization_health_desc,
     drs.is_suspended,
     drs.suspend_reason_desc,
+    sus.replica_server_name AS suspended_on_replica,
     d.recovery_model_desc,
     d.is_auto_close_on,
     d.is_auto_shrink_on,
     d.page_verify_option_desc,
     -- Assessments
-    CASE WHEN drs.is_suspended = 1
-         THEN 'FAIL: Data movement suspended — '
-              + ISNULL(drs.suspend_reason_desc, 'unknown reason')
+    CASE WHEN sus.replica_server_name IS NOT NULL
+         THEN 'FAIL: Data movement suspended on ' + sus.replica_server_name + ' — '
+              + ISNULL(sus.suspend_reason_desc, 'unknown reason')
          ELSE 'PASS' END AS suspension_assessment,
     CASE WHEN d.recovery_model_desc != 'FULL'
          THEN 'FAIL: AG databases MUST use FULL recovery model'
@@ -388,6 +391,12 @@ SELECT
 FROM sys.dm_hadr_database_replica_states drs
 JOIN sys.availability_groups ag ON drs.group_id = ag.group_id
 JOIN sys.databases d ON drs.database_id = d.database_id
+-- Suspension on any replica this server sees (on the primary: every replica; a secondary sees only its own rows)
+OUTER APPLY (SELECT TOP (1) ar2.replica_server_name, s.suspend_reason_desc
+             FROM sys.dm_hadr_database_replica_states s
+             JOIN sys.availability_replicas ar2 ON s.replica_id = ar2.replica_id
+             WHERE s.group_database_id = drs.group_database_id AND s.is_suspended = 1
+             ORDER BY s.is_local DESC, ar2.replica_server_name) sus
 WHERE drs.is_local = 1
   AND (@AGName IS NULL OR ag.name = @AGName)
 ORDER BY ag.name, d.name

@@ -37,7 +37,7 @@ Next steps:
 Next steps:
 1. Create nonclustered indexes on the filter and join columns for the identified queries
 2. Add INCLUDE columns to make indexes covering (avoid key lookups)
-3. Review WHERE clauses for sargability issues (functions on columns prevent seeks)
+3. Review WHERE clauses for sargability issues: functions on columns, and data-type mismatches between a parameter and its column (`CONVERT_IMPLICIT` in the plan), prevent seeks; both show as `has_plan_affecting_convert` in Steps 6 and 6b. When an index on the column already exists and is being scanned, fix the expression or the type first; another index does not help
 4. Consider filtered indexes for queries targeting a subset of rows
 
 ---

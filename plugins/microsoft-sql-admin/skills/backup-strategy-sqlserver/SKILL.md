@@ -8,7 +8,7 @@ user-invocable: true
 
 Use this skill when the user asks about database backup strategy, backup jobs, maintenance plans, or backup recommendations on **SQL Server** or **Managed Instance**.
 
-> **Platform Guard**: This skill targets Engine Edition 1–4 or 8. For Azure SQL DB (Engine Edition 5, 11), use `backup-history-azuresql` instead.
+> **Platform Guard**: This skill targets Engine Edition 1–4 or 8. For Azure SQL Database (5) or Fabric SQL database (12), use `backup-history-azuresql` instead. Edition 11 serverless/analytics endpoints are outside these database-backup workflows; identify the product before choosing a supported recovery workflow.
 
 ## Scope
 
@@ -30,12 +30,30 @@ Use this skill when the user asks about database backup strategy, backup jobs, m
 
 1. **Server and database name, current date** — include the current date in the report header
 2. **Default backup directory** — run `SELECT SERVERPROPERTY('InstanceDefaultBackupPath') AS DefaultBackupDirectory;` (SQL Server 2019+). If it returns NULL (older versions, or Managed Instance, which backs up to URL), ask the user for the backup directory or report it as unknown
-3. **Available backups** — generate query against `msdb.dbo.backupset`
+3. **Available backups** — for the target database, read recent full, differential and log backups from `msdb.dbo.backupset`. Include finish time, type, `is_copy_only`, and first and last LSNs. Report the most recent conventional full and any newer copy-only full separately. Local history may have been purged or the backup may have run on another replica.
 4. **Backup maintenance plans** — execute `GetBackupMaintenancePlansForCurrentDatabase`
 5. **Backup agent jobs** — execute `GetExistingBackupAgentJobsForCurrentDb`
 6. **Recovery model** — execute `GetDatabaseRecoveryModel`
 
 ## SQL Queries
+
+### Latest backups by type
+```sql
+WITH recent AS (
+    SELECT type, is_copy_only, backup_finish_date, first_lsn, last_lsn,
+           ROW_NUMBER() OVER (
+               PARTITION BY type, is_copy_only
+               ORDER BY backup_finish_date DESC, backup_set_id DESC
+           ) AS recency
+    FROM msdb.dbo.backupset
+    WHERE database_name = DB_NAME() AND type IN ('D', 'I', 'L')
+)
+SELECT CASE type WHEN 'D' THEN 'Full' WHEN 'I' THEN 'Differential' WHEN 'L' THEN 'Log' END AS BackupType,
+       is_copy_only, backup_finish_date, first_lsn, last_lsn
+FROM recent
+WHERE recency = 1
+ORDER BY backup_finish_date DESC;
+```
 
 ### GetExistingBackupAgentJobsForCurrentDb
 ```sql
@@ -54,11 +72,17 @@ WHERE (js.command LIKE '%BACKUP DATABASE%' AND js.command LIKE '%' + DB_NAME() +
 
 ### GetDatabaseRecoveryModel
 ```sql
-SELECT recovery_model_desc AS RecoveryModel
-FROM sys.databases
-WHERE name = db_name()
+SELECT d.recovery_model_desc AS RecoveryModel, d.state_desc AS DatabaseState,
+       r.database_id AS VisibleRecoveryStatus, r.last_log_backup_lsn
+FROM sys.databases AS d
+LEFT JOIN sys.database_recovery_status AS r ON r.database_id = d.database_id
+WHERE d.database_id = DB_ID()
 OPTION (MAXDOP 1);
 ```
+
+Run this query while connected to the affected database. In an online SQL Server database using FULL or BULK_LOGGED recovery, a visible recovery-status row with a NULL `last_log_backup_lsn` means a current data backup is needed before log backups can start. If the row is unavailable, report the evidence gap. A switch from SIMPLE can explain this condition when independently observed.
+
+On SQL Server, check a failing backup job's last step error and whether the job and schedule are enabled. A copy-only full can be restored. It preserves the differential base and leaves log backups unavailable after a switch from SIMPLE until a conventional data backup starts the chain. If a new data backup is needed, recommend fixing the job error, taking a conventional full, then taking and verifying a log backup. Check the recurring log-backup interval against the requested RPO. On Managed Instance, review the service-managed backup policy separately from user copy-only backups.
 
 ### GetBackupMaintenancePlansForCurrentDatabase
 ```sql
@@ -112,11 +136,7 @@ Date: {{current date in YYYY-MM-DD format}}
   recommendations or scripts only.
 - Never run any of them without the user's explicit confirmation for that specific command. A
   request to analyze or design a backup strategy is not that confirmation.
-- Before asking, explain the impact and the rollback: a backup consumes I/O, CPU, and destination
-  space, and an ad hoc full or log backup changes the differential base or the log chain unless
-  `COPY_ONLY` is used; a new job runs on its schedule until it is disabled or deleted
-  (`sp_update_job @enabled = 0` or `sp_delete_job`); a recovery model change affects log growth and
-  point-in-time restore until it is switched back and a new full backup is taken.
+- Before asking, explain the impact. A backup consumes I/O, CPU and destination space. A conventional full becomes the new differential base. A conventional log backup extends the current log chain. A new job runs on its schedule until disabled or deleted. Switching to SIMPLE breaks the log chain. Switching back requires a new data backup to start a new chain and cannot recover the intervening gap.
 
 ### Creating Database Backups
 
@@ -138,12 +158,13 @@ If the user asks to **create** a database backup (the confirmation gate above ap
 If the user asks about **potential data loss** from a restore:
 
 1. Verify server version — if Azure SQL DB, provide PITR guidance and stop.
-2. Gather latest backup information (LSN and date/time). Do NOT use `physical_device_name`.
-3. Query active transaction log LSNs from `fn_dblog`. Convert segmented hex LSNs to decimal for comparison.
-4. Get current recovery model.
-5. Estimate data loss — records in `fn_dblog` with LSNs higher than latest backup LSN represent potential data loss.
+2. Check the recovery model and available restore sequence. Identify a usable data backup and, where applicable, the continuous log backups on its recovery path. Use backup times, LSNs and recovery forks. Leave backup device paths out of the report.
+3. Report the latest supported recovery point and the time window at risk. Under FULL or BULK_LOGGED recovery, explain whether a tail-log backup might extend recovery. Under SIMPLE, use the latest usable full or differential backup. When history is missing, ask for backup inventory or media before ruling out recovery.
+4. Distinguish an estimated time window from actual lost transactions. Report the backup evidence, recovery point and remaining uncertainty. Confirm restorability with a test restore on a separate database when authorized.
 
-**Response requirements:**
-- Caution that the estimate is not a guarantee
-- Organize into sections: Latest Backup Info, Active Transaction Log, Potential Data Loss Estimate
-- If no backups exist, state clearly that no restore is possible
+## References
+
+- [Database recovery status](https://learn.microsoft.com/sql/relational-databases/system-catalog-views/sys-database-recovery-status-transact-sql)
+- [Changing the recovery model](https://learn.microsoft.com/sql/relational-databases/backup-restore/view-or-change-the-recovery-model-of-a-database-sql-server)
+- [Copy-only backups](https://learn.microsoft.com/sql/relational-databases/backup-restore/copy-only-backups-sql-server)
+- [Tail-log backups](https://learn.microsoft.com/sql/relational-databases/backup-restore/tail-log-backups-sql-server)

@@ -5,7 +5,7 @@
       "type": "stdio",
       "command": "dnx",
       "args": [
-        "Microsoft.SqlServer.SQLtools.MCPserver@1.0.0",
+        "Microsoft.SqlServer.SQLtools.MCPserver@4.0.0",
         "--yes"
       ],
       "env": {

@@ -12,6 +12,8 @@ Date: {{current date in YYYY-MM-DD format}}
 Lookback: {{LookbackMinutes}} minutes
 Snapshot Duration: {{SnapshotDurationSeconds}} seconds
 
+For a current incident: {{affected database and client, observed session and wait, immediate blocker and verified head if applicable. Report gaps in visibility.}}
+
 ---
 
 ## Server Level Wait Category Overview ({{SnapshotDurationSeconds}}-second snapshot)
@@ -58,6 +60,6 @@ Snapshot Duration: {{SnapshotDurationSeconds}} seconds
 
 ### Primary Root Cause
 
-{{Based on the dominant wait category, state the root cause using the decision tree below}}
+{{State which request or workload observations support the diagnosis. Distinguish unrelated instance waits and historical trends. Name one check that would establish recovery.}}
 
 ```

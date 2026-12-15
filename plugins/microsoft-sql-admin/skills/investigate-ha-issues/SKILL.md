@@ -94,8 +94,8 @@ Key signals: queue sizes above thresholds, `NOT SYNCHRONIZING`, old `last_redone
 Load and execute the Step 5 query from `references/queries.md` to capture a `SnapshotDurationSeconds` delta for HADR-related waits.
 Key signals: dominant `HADR_SYNC_COMMIT`, `HADR_CLUSAPI_CALL`, `HADR_LOG_BLOCK_FLUSH`, `PARALLEL_REDO_*`, `DIRTY_PAGE_TABLE_LOCK`, or `REDO_THREAD_PENDING_WORK` waits.
 
-### Step 6: Failover History from Ring Buffers
-Load and execute the Step 6 query from `references/queries.md` to pull recent AlwaysOn_health ring buffer transitions and AG-related error-log entries.
+### Step 6: Failover History from AlwaysOn_health
+Load and execute the Step 6 query from `references/queries.md` to pull recent replica state transitions from the AlwaysOn_health event files and AG-related error-log entries.
 Key signals: repeated state changes, `RESOLVING -> PRIMARY` transitions, lease timeout 19407, connection timeout 35206, join error 35201, or a missing AlwaysOn_health session.
 
 ### Step 7: AG Endpoint and Transport Health

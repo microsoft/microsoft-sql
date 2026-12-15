@@ -31,6 +31,10 @@ Do **not** use this workflow to inventory existing encryption. Requests containi
 
 The user must provide `$SchemaName` and `$TableName` parameters.
 
+Run the query exactly as written, changing only those two values. Do not shorten or rewrite it:
+each `UNION ALL` branch is a separate blocker, and a condensed version silently drops some. With
+`sqlcmd`, save the query to a file and run it with `-i` instead of retyping it into `-Q`.
+
 ```sql
 DECLARE @SchemaName SYSNAME = '$SchemaName',
         @TableName  SYSNAME = '$TableName';
@@ -89,6 +93,10 @@ Violations AS (
     UNION ALL SELECT c.object_id, c.column_id, 'Computed column', 5
     FROM ColumnList c JOIN sys.columns col ON col.object_id = c.object_id AND col.column_id = c.column_id WHERE col.is_computed = 1
 
+    UNION ALL SELECT DISTINCT c.object_id, c.column_id, 'Used by a computed column', 6
+    FROM ColumnList c JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id <> c.column_id
+    WHERE cc.definition LIKE '%' + REPLACE(REPLACE(REPLACE(QUOTENAME(c.ColumnName), '[', '[[]'), '%', '[%]'), '_', '[_]') + '%'
+
     UNION ALL SELECT c.object_id, c.column_id, 'Sparse column set', 7
     FROM ColumnList c JOIN sys.columns col ON col.object_id = c.object_id AND col.column_id = c.column_id WHERE col.is_sparse = 1 AND col.is_column_set = 1
 
@@ -110,9 +118,11 @@ Violations AS (
     UNION ALL SELECT c.object_id, c.column_id, 'Default constraint', 12
     FROM ColumnList c JOIN sys.default_constraints dc ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
 
-    UNION ALL SELECT c.object_id, c.column_id, 'Check constraint', 13
+    UNION ALL SELECT DISTINCT c.object_id, c.column_id, 'Check constraint', 13
     FROM ColumnList c JOIN sys.check_constraints ck ON ck.parent_object_id = c.object_id
-    WHERE ck.definition LIKE '%[' + c.ColumnName + ']%' OR ' ' + ck.definition + ' ' LIKE '% ' + c.ColumnName + ' %'
+    JOIN INFORMATION_SCHEMA.CONSTRAINT_COLUMN_USAGE ccu
+      ON ccu.CONSTRAINT_SCHEMA = SCHEMA_NAME(ck.schema_id) AND ccu.CONSTRAINT_NAME = ck.name
+     AND ccu.TABLE_SCHEMA = @SchemaName AND ccu.TABLE_NAME = @TableName AND ccu.COLUMN_NAME = c.ColumnName
 
     UNION ALL SELECT c.object_id, c.column_id, 'Foreign key constraint', 14
     FROM ColumnList c JOIN sys.foreign_key_columns fk
@@ -158,13 +168,30 @@ Report **all** columns — even those that do not meet requirements — as a Mar
 | Column Name | Column Type | Can Be Encrypted | Reason |
 |-------------|-------------|------------------|--------|
 
-## Key Requirements for Always Encrypted
+## Interpreting This Eligibility Precheck
 
-A column **cannot** be encrypted if it:
+The query conservatively flags a column when it:
 - Has unsupported types: xml, timestamp, rowversion, image, ntext, text, sql_variant, hierarchyid, geography, geometry, alias, or user-defined types
 - Is an IDENTITY, FILESTREAM, ROWGUIDCOL, computed, or sparse column set column
+- Is used in another column's computed expression. This check reads the expression text, which is
+  NULL to a login without `VIEW DEFINITION` on the table: if `sys.computed_columns.definition` is
+  NULL for the table's computed columns, say that this check did not run.
 - Is a primary key, unique constraint, or indexed column
 - Is in a full-text index, has default/check constraints, foreign keys, or statistics
 - Is a partitioning column, CDC-tracked, dynamically masked, in a Stretch-enabled or external table
 
-**Note**: CHAR, VARCHAR, NCHAR, NVARCHAR, VARCHAR(MAX), NVARCHAR(MAX) columns will have their collation changed to binary-code point (`_BIN2`) if encrypted.
+Report the exact flagged reason. A **No** is a blocker in this precheck, not proof
+that the feature is unsupported under every encryption mode or migration workflow.
+A **Yes** still requires checking encryption mode, client support, collation and
+workload compatibility. For example, deterministic encryption supports indexes;
+do not recommend removing indexes or constraints just to satisfy this precheck.
+
+**Collation and encryption mode:** This read-only analysis changes no collation and
+does not establish eligibility for every encryption mode. Deterministic encryption
+of character columns requires a binary2 (`_BIN2`) sort order. For randomized
+encryption with secure enclaves, verify the product/version and planned operations:
+confidential queries on `char`/`nchar` support `_BIN2` or UTF-8 collations in Azure
+SQL Database and SQL Server 2022, while SQL Server 2019 requires `_BIN2`. Do not
+promise an automatic collation change or apply a single rule to every mode.
+See [column encryption](https://learn.microsoft.com/sql/t-sql/statements/alter-table-column-definition-transact-sql)
+and [secure-enclave requirements](https://learn.microsoft.com/sql/relational-databases/security/encryption/always-encrypted-enclaves).

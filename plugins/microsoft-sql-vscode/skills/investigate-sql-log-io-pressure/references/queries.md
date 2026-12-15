@@ -193,6 +193,30 @@ OPTION (MAXDOP 1);
 
 ### Step 4a: Log Space Usage
 
+For a SQL Server disk alert spanning databases, inspect the visible log files first.
+Match the physical path to the affected volume. Run the per-database space query below
+on each plausible contributor. A large file can be mostly empty.
+
+```sql
+;WITH log_files AS (
+    SELECT database_id, file_id, physical_name, size
+    FROM sys.master_files
+    WHERE type = 1 AND database_id <> 2
+    UNION ALL
+    SELECT 2, file_id, physical_name, size
+    FROM tempdb.sys.database_files
+    WHERE type = 1
+)
+SELECT d.name AS database_name, f.physical_name,
+       CAST(f.size / 128.0 AS decimal(18,2)) AS allocated_mb,
+       d.recovery_model_desc, d.log_reuse_wait_desc
+FROM log_files AS f
+JOIN sys.databases AS d ON d.database_id = f.database_id
+ORDER BY f.size DESC, d.name, f.file_id;
+```
+
+On each target database:
+
 ```sql
 DECLARE @EngineEdition INT = CAST(SERVERPROPERTY('EngineEdition') AS INT);
 DECLARE @SqlMajorVersion INT = CAST(SERVERPROPERTY('ProductMajorVersion') AS INT);
@@ -234,9 +258,9 @@ BEGIN
         , log_since_last_checkpoint_mb
         , log_recovery_size_mb
         , CASE
-            WHEN total_vlf_count > 1000 THEN 'Critical — excessive VLFs cause log IO overhead'
-            WHEN total_vlf_count > 200  THEN 'Warning — consider shrinking and regrowing with fixed increments'
-            ELSE 'Healthy'
+            WHEN total_vlf_count > 1000 THEN 'Review VLF distribution, growth history and recovery time'
+            WHEN total_vlf_count > 200  THEN 'Review VLF count in relation to log size'
+            ELSE 'No elevated VLF count by these thresholds'
           END                               AS vlf_assessment
     FROM sys.dm_db_log_stats(DB_ID())
     OPTION (MAXDOP 1);
@@ -250,6 +274,23 @@ BEGIN
 END
 ```
 
+### SQL Server log backup prerequisites
+
+On SQL Server, connect to the affected online user database before recommending
+a log backup. Compare the recovery state with available backup history.
+
+```sql
+SELECT d.name AS database_name, d.recovery_model_desc, d.log_reuse_wait_desc,
+       CASE WHEN r.database_id IS NULL THEN 'Recovery metadata unavailable'
+            WHEN d.recovery_model_desc = 'SIMPLE' THEN 'Log backups do not apply'
+            WHEN r.last_log_backup_lsn IS NULL THEN 'A current data backup is required'
+            ELSE 'Log backup chain initialized'
+       END AS log_backup_state
+FROM sys.databases AS d
+LEFT JOIN sys.database_recovery_status AS r ON r.database_id = d.database_id
+WHERE d.database_id = DB_ID();
+```
+
 ### Step 4c: Active Transactions Holding Log Space
 
 ```sql
@@ -258,8 +299,9 @@ SELECT TOP ({{TopN}})
     , s.login_name
     , s.host_name
     , s.program_name
-    , at.transaction_begin_time
-    , DATEDIFF(SECOND, at.transaction_begin_time, GETDATE()) AS txn_duration_sec
+    , dt.database_transaction_begin_lsn
+    , dt.database_transaction_begin_time
+    , DATEDIFF(SECOND, dt.database_transaction_begin_time, GETDATE()) AS txn_duration_sec
     , dt.database_transaction_log_bytes_used                 AS log_bytes_used
     , CAST(dt.database_transaction_log_bytes_used / 1048576.0
         AS DECIMAL(18,2))                                    AS log_mb_used
@@ -282,14 +324,16 @@ JOIN sys.dm_tran_session_transactions        AS st2
   ON at.transaction_id = st2.transaction_id
 JOIN sys.dm_exec_sessions                    AS s
   ON st2.session_id = s.session_id
-LEFT JOIN sys.dm_tran_database_transactions  AS dt
+JOIN sys.dm_tran_database_transactions       AS dt
   ON at.transaction_id = dt.transaction_id
   AND dt.database_id = DB_ID()
 LEFT JOIN sys.dm_exec_requests               AS r
   ON s.session_id = r.session_id
+  AND at.transaction_id = r.transaction_id
 WHERE s.session_id <> @@SPID
-  AND s.is_user_process = 1    -- group_id not available without dm_exec_requests join guarantee; is_user_process is correct here
-ORDER BY ISNULL(dt.database_transaction_log_bytes_used, 0) DESC
+  AND s.is_user_process = 1
+  AND dt.database_transaction_begin_lsn > 0
+ORDER BY dt.database_transaction_begin_lsn, s.session_id
 OPTION (MAXDOP 1);
 ```
 

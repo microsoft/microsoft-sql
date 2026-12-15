@@ -229,20 +229,29 @@ OPTION (MAXDOP 1);
 ```
 
 ### FindTablesWithNoIndexes
+Tables with no index a query can use: none at all, or only disabled ones (`DisabledIndexCount` above 0). A table whose clustered index is disabled is not listed here; `FindDisabledIndexes` reports it as inaccessible.
 ```sql
 SET NOCOUNT ON;
 DECLARE @Schema SYSNAME = NULLIF(N'{{SchemaName}}', N''), @Table SYSNAME = NULLIF(N'{{TableName}}', N'');
 SELECT
     SCHEMA_NAME(t.schema_id) AS SchemaName,
     t.name AS TableName,
-    SUM(p.rows) AS [RowCount]
+    SUM(p.rows) AS [RowCount],
+    (SELECT COUNT(*) FROM sys.indexes d
+     WHERE d.object_id = t.object_id AND d.index_id > 0 AND d.is_disabled = 1) AS DisabledIndexCount
 FROM sys.tables t
-LEFT JOIN sys.indexes i ON t.object_id = i.object_id AND i.index_id > 0
 INNER JOIN sys.partitions p ON t.object_id = p.object_id AND p.index_id IN (0,1)
-WHERE i.object_id IS NULL
+WHERE NOT EXISTS (
+    SELECT 1 FROM sys.indexes i
+    WHERE i.object_id = t.object_id AND i.index_id > 0 AND i.is_disabled = 0
+)
+  AND NOT EXISTS (
+    SELECT 1 FROM sys.indexes c
+    WHERE c.object_id = t.object_id AND c.index_id = 1 AND c.is_disabled = 1
+)
   AND (@Schema IS NULL OR SCHEMA_NAME(t.schema_id) = @Schema)
   AND (@Table IS NULL OR t.name = @Table)
-GROUP BY t.schema_id, t.name
+GROUP BY t.schema_id, t.name, t.object_id
 HAVING SUM(p.rows) >= {{MinRowCount}}
 ORDER BY [RowCount] DESC
 OPTION (MAXDOP 1);
@@ -287,6 +296,7 @@ OPTION (MAXDOP 1);
 ```
 
 ### FindDisabledIndexes
+A disabled index that backs a primary key or unique constraint leaves the constraint in the catalog but not in force. `DisabledForeignKeys` counts the foreign keys that reference the key and were disabled with it; rebuilding the index does not bring them back. Each stays disabled and untrusted until `ALTER TABLE ... WITH CHECK CHECK CONSTRAINT`.
 ```sql
 SET NOCOUNT ON;
 DECLARE @Schema SYSNAME = NULLIF(N'{{SchemaName}}', N''), @Table SYSNAME = NULLIF(N'{{TableName}}', N'');
@@ -295,7 +305,14 @@ SELECT
     t.name AS TableName,
     i.name AS IndexName,
     i.type_desc AS IndexType,
-    CASE WHEN i.type = 1 THEN 'CRITICAL - disabled clustered index makes the table inaccessible' ELSE 'Review' END AS Impact
+    CASE
+        WHEN i.type = 1 THEN 'CRITICAL - disabled clustered index makes the table inaccessible'
+        WHEN i.is_primary_key = 1 OR i.is_unique_constraint = 1 THEN 'HIGH - the constraint is not enforced: duplicate keys can be written'
+        WHEN i.is_unique = 1 THEN 'HIGH - uniqueness is not enforced: duplicate keys can be written'
+        ELSE 'Review'
+    END AS Impact,
+    (SELECT COUNT(*) FROM sys.foreign_keys fk
+     WHERE fk.referenced_object_id = i.object_id AND fk.key_index_id = i.index_id AND fk.is_disabled = 1) AS DisabledForeignKeys
 FROM sys.indexes i
 INNER JOIN sys.tables t ON i.object_id = t.object_id
 WHERE i.is_disabled = 1
@@ -431,9 +448,10 @@ State when no rows were returned, but do not say the database or table is fully 
 | Index fragmentation ≥ 30% | Medium | Rebuild the index |
 | Index fragmentation 10–30% | Low | Reorganize the index |
 | Disabled clustered index | Critical | Table is inaccessible until the clustered index is rebuilt |
-| Tables with no indexes | High (if row count > 1000) | Add indexes based on query patterns |
+| Disabled primary key or unique index | High | The key is not enforced and duplicates may already be in. Find and resolve them, rebuild the index, then re-enable the foreign keys that reference it |
+| Tables with no indexes | High (if row count > 1000) | Add indexes based on query patterns; where `DisabledIndexCount` is above 0, decide first whether to rebuild the disabled ones |
 | Tables with no primary keys | Medium | Add primary keys for data integrity and performance |
 | Heap tables | Medium (if row count > 10000) | Consider adding a clustered index |
-| Disabled indexes | Low | Investigate why disabled; rebuild or drop |
+| Other disabled indexes | Low | Investigate why disabled; rebuild or drop |
 | Filestream columns | Informational | Ensure filestream is properly configured (SQL Server only) |
 | Tables with triggers | Informational | Review trigger logic for performance impact |

@@ -15,11 +15,11 @@ Database container. Use this when auditing a project for migration.
 
 | Aspect | SQL Server image | Azure SQL Database container |
 |---|---|---|
-| Image | `mcr.microsoft.com/mssql/server` | `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest` |
-| Registry | public (mcr) | private preview; `docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io` first |
+| Image | `mcr.microsoft.com/mssql/server` | `mcr.microsoft.com/mssql/azure-sql-db-server:latest` |
+| Registry | public (mcr) | public (mcr); nothing to sign up for and no `docker login` |
 | `EngineEdition` | 2/3/4/8 | 5 |
 | `Edition` | e.g. 'Developer Edition' | 'SQL Azure' |
-| Architecture | Multi-arch | x64 only; add `--platform linux/amd64` on non-x64 hosts |
+| Architecture | Multi-arch | native `linux/amd64` and `linux/arm64`; the container runtime picks the one that matches the host, so do not pass `--platform`. On an ARM64 host the native image does not yet have full-text search, PolyBase Parquet or extensibility runtimes; those are x64 only for now |
 | Port | 1433 | 1433 |
 | Login | SA / SQL auth | SA / SQL auth (same) |
 
@@ -37,8 +37,9 @@ Database container. Use this when auditing a project for migration.
 | Behavior | SQL Server image | Azure SQL Database container | What to do |
 |---|---|---|---|
 | Database creation | apps often auto-create or use a pre-created DB | engine does NOT auto-create on connect | `CREATE DATABASE appdb` on a master connection first |
-| Switching DBs | `USE appdb` works | a user-database session returns `Msg 40508` on `USE`, exactly as in the cloud; a `master` connection is a provisioning session where the filter is not enforced, so `USE` appears to work there | select DB in the connection string (`Database=appdb` / `-d appdb`); avoid `USE`; use `master` for provisioning only |
+| Switching DBs | `USE appdb` works | `USE` naming another database returns `Msg 40508`, from a user-database session and from a `master` connection alike, exactly as in the cloud | select DB in the connection string (`Database=appdb` / `-d appdb`); avoid `USE`; use `master` for provisioning only |
 | master DB | used freely | provisioning only | do real work on the user DB |
+| `IF DB_ID('appdb') IS NULL CREATE DATABASE appdb` | creates the database once and skips it afterwards | on a `master` connection `DB_ID('appdb')` is `NULL` even when `appdb` exists, so the second run fails with `Msg 1801` | `IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb` |
 | Auto init scripts | many setups copy SQL into the image | `/docker-entrypoint-initdb.d/*.sql` NOT honored | seed with `sqlcmd -d appdb -i seed.sql` after provisioning |
 | Readiness | varies | not ready when `docker run` returns | retry loop with `sqlcmd -C -b -l 2`; provision appdb in the loop |
 
@@ -61,7 +62,7 @@ remove or replace every usage.
 - Native `VECTOR(n)` column type and `VECTOR_DISTANCE('cosine', a, b)` for
   embedding search. Insert with `CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(n))` where `n` is a literal,
   never a bind parameter. `CREATE VECTOR INDEX` (DiskANN) **works on this
-  image**, as the Known limitations page says. It needs
+  image**. It needs
   `SET QUOTED_IDENTIFIER ON` and at least 100 rows with non-null vectors
   (`Msg 42266` below that). Full-scan top-k stays exact and stays the right
   choice for a small table.

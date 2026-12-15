@@ -21,6 +21,9 @@ Use when:
         , req.total_elapsed_time                                AS elapsed_time_ms
         , req.wait_type
         , req.wait_time                                         AS wait_time_ms
+        , DB_NAME(req.database_id)                              AS database_name
+        , s.host_name
+        , s.program_name
         , req.blocking_session_id
         , req.open_transaction_count
         , req.sql_handle
@@ -89,6 +92,9 @@ Use when:
         , r.elapsed_time_ms
         , r.wait_type
         , r.wait_time_ms
+        , r.database_name
+        , r.host_name
+        , r.program_name
         , r.blocking_session_id
         , r.open_transaction_count
         , r.object_name
@@ -113,5 +119,6 @@ OPTION (MAXDOP 1);
 ```
 
 Use the smell-to-fix mapping in `references/plan-smell-reference.md` to translate each flagged
-column into a concrete recommendation. A parallel plan is not a smell by itself; diagnose skew
+column into a concrete recommendation. The view is server-wide: `database_name`, `host_name` and
+`program_name` say whose request each row is. A parallel plan is not a smell by itself; diagnose skew
 only from per-thread runtime evidence.
