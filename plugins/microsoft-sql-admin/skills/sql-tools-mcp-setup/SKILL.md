@@ -88,9 +88,9 @@ so the manual server exposes the same tools as the plugin:
 
 - `copilot mcp list` shows user, workspace and plugin-provided servers; `copilot plugin list`
   shows whether the plugin is enabled.
-- Manual entry: `copilot mcp add` prompts for the name, the command (`dnx`), its arguments
-  (`Microsoft.SqlServer.SQLtools.MCPserver@<version> --yes`) and all four environment variables
-  above, including `CONNECTION_STRING`; the result lands in `~/.copilot/mcp-config.json`.
+- For manual setup on CLI versions supporting `--env`, run
+  `copilot mcp add sql-tools --env CONNECTION_STRING="<connection string>" --env SQLTOOLS__CONNECTIONPROVIDER=EnvVar --env SQLTOOLS__INCLUDEPREVIEWFEATURES=Disabled --env SQLTOOLS__SKILLCONTENTPROVIDER=External -- dnx Microsoft.SqlServer.SQLtools.MCPserver@<version> --yes`.
+  Check `copilot mcp add --help` for the syntax on older versions. A manual entry persists in the user configuration. Avoid placing secrets in shell history or command arguments.
 
 ### Codex
 
@@ -104,17 +104,19 @@ so the manual server exposes the same tools as the plugin:
 
 - `agent mcp list` (Cursor CLI) shows the servers from `.cursor/mcp.json` (project) and
   `~/.cursor/mcp.json` (user), which the desktop app shares; `agent mcp list-tools sql-tools`
-  confirms the tool list. Plugins loaded with `--plugin-dir` or from a marketplace contribute
-  their `mcp.json`.
+  confirms the tool list. If a reviewed server needs approval, ask before running
+  `agent mcp enable sql-tools`. A plugin server may be available only inside the session.
+  Check for its tools there before adding a standalone entry.
 - Manual entry in either file:
   `{"mcpServers": {"sql-tools": {"command": "dnx", "args": ["Microsoft.SqlServer.SQLtools.MCPserver@<version>", "--yes"], "env": {"CONNECTION_STRING": "...", "SQLTOOLS__CONNECTIONPROVIDER": "EnvVar", "SQLTOOLS__INCLUDEPREVIEWFEATURES": "Disabled", "SQLTOOLS__SKILLCONTENTPROVIDER": "External"}}}}`.
 
 ### Grok Build
 
 - `grok mcp list` shows configured servers, `grok mcp doctor` diagnoses startup and
-  connectivity, and `grok plugin list` shows whether the plugin is enabled.
-- Manual entry: `grok mcp add` with the name, the command `dnx`, the arguments above and the
-  four environment variables above.
+  connectivity, and `grok plugin list` shows installed plugins. Plugin tools can be session-only.
+  Check the session tool list before concluding the plugin server is missing.
+- Manual entry with a non-secret local connection string:
+  `grok mcp add sql-tools --env CONNECTION_STRING="<connection string>" --env SQLTOOLS__CONNECTIONPROVIDER=EnvVar --env SQLTOOLS__INCLUDEPREVIEWFEATURES=Disabled --env SQLTOOLS__SKILLCONTENTPROVIDER=External -- dnx Microsoft.SqlServer.SQLtools.MCPserver@<version> --yes`.
 
 ### VS Code
 
