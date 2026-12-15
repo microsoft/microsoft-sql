@@ -94,11 +94,14 @@ so the manual server exposes the same tools as the plugin:
 
 ### Codex
 
-- Installed plugins supply their `mcp.json`; `codex mcp list` shows the servers Codex loaded.
+- The plugin's `.codex-plugin/mcp.json` lists `CONNECTION_STRING` in `env_vars`.
+  Set it before starting Codex. Restart the host after changing it, then check `codex mcp list`
+  and call `mssql_list_database_connections`. Use the standalone entry only if needed.
 - Manual entry:
   `codex mcp add sql-tools --env CONNECTION_STRING="<connection string>" --env SQLTOOLS__CONNECTIONPROVIDER=EnvVar --env SQLTOOLS__INCLUDEPREVIEWFEATURES=Disabled --env SQLTOOLS__SKILLCONTENTPROVIDER=External -- dnx Microsoft.SqlServer.SQLtools.MCPserver@<version> --yes`.
-  Codex passes only a small set of environment variables to MCP servers, so set
-  `CONNECTION_STRING` in the server's own `env` rather than relying on the shell.
+  For a standalone stdio entry, set `env_vars = ["CONNECTION_STRING"]` under the existing
+  `[mcp_servers.sql-tools]` table to forward the variable without storing its value.
+  Keep the server command and arguments in that table. Avoid enabling two copies.
 
 ### Cursor
 
@@ -112,6 +115,9 @@ so the manual server exposes the same tools as the plugin:
 
 ### Grok Build
 
+- Set `CONNECTION_STRING` before starting Grok. The plugin expands `${CONNECTION_STRING:-}`
+  when the server starts. If a background service predates the setting, restart it from that
+  environment. Confirm the target with `mssql_list_database_connections`.
 - `grok mcp list` shows configured servers, `grok mcp doctor` diagnoses startup and
   connectivity, and `grok plugin list` shows installed plugins. Plugin tools can be session-only.
   Check the session tool list before concluding the plugin server is missing.

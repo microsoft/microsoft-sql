@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "sql-tools": {
+      "type": "stdio",
+      "command": "dnx",
+      "args": [
+        "Microsoft.SqlServer.SQLtools.MCPserver@1.0.0",
+        "--yes"
+      ],
+      "env": {
+        "SQLTOOLS__CONNECTIONPROVIDER": "EnvVar",
+        "SQLTOOLS__INCLUDEPREVIEWFEATURES": "Disabled",
+        "SQLTOOLS__SKILLCONTENTPROVIDER": "External"
+      },
+      "env_vars": [
+        "CONNECTION_STRING"
+      ]
+    }
+  }
+}

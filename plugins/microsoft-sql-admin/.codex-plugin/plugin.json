@@ -20,5 +20,6 @@
     "high-availability",
     "diagnostics"
   ],
-  "skills": "./skills/"
+  "skills": "./skills/",
+  "mcpServers": "./.codex-plugin/mcp.json"
 }

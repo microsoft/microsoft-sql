@@ -4,6 +4,7 @@
 import { access, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const errors = [];
@@ -364,7 +365,7 @@ async function exists(file) {
 }
 
 async function validateCompanionMcp(directory, pluginName, readme) {
-  const configFiles = ["mcp.json", ".mcp.json", "mcp-installation.json"];
+  const configFiles = ["mcp.json", ".mcp.json", ".codex-plugin/mcp.json", "mcp-installation.json"];
   if (pluginName !== "microsoft-sql-admin") {
     for (const name of configFiles) {
       if (await exists(path.join(directory, name))) fail(`${pluginName}/${name}: unexpected companion server`);
@@ -373,12 +374,21 @@ async function validateCompanionMcp(directory, pluginName, readme) {
   }
   const portable = await readJson(path.join(directory, "mcp.json"));
   const legacy = await readJson(path.join(directory, ".mcp.json"));
+  const codex = await readJson(path.join(directory, ".codex-plugin", "mcp.json"));
+  const manifest = await readJson(path.join(directory, ".codex-plugin", "plugin.json"));
   const installation = await readJson(path.join(directory, "mcp-installation.json"));
   equalList(`${pluginName} MCP roles`, Object.keys(portable?.mcpServers ?? {}), ["sql-tools"]);
-  if (JSON.stringify(portable?.mcpServers) !== JSON.stringify(legacy?.mcpServers)) {
-    fail(`${pluginName}: MCP client configurations disagree`);
-  }
   const entry = portable?.mcpServers?.["sql-tools"];
+  // Host-specific forwarding must never embed a connection string or change the server command.
+  const expanded = { ...entry, env: { ...entry?.env, CONNECTION_STRING: "${CONNECTION_STRING:-}" } };
+  const forwarded = { ...entry, env_vars: ["CONNECTION_STRING"] };
+  if (!isDeepStrictEqual(legacy?.mcpServers, { "sql-tools": expanded })) {
+    fail(`${pluginName}: .mcp.json must match mcp.json with runtime CONNECTION_STRING expansion`);
+  }
+  if (manifest?.mcpServers !== "./.codex-plugin/mcp.json" ||
+      !isDeepStrictEqual(codex?.mcpServers, { "sql-tools": forwarded })) {
+    fail(`${pluginName}: Codex must use the same server and forward only CONNECTION_STRING`);
+  }
   const server = installation?.servers?.[0];
   const pkg = server?.package;
   if (installation?.servers?.length !== 1 || server?.role !== "sql-tools" || server?.serverId !== "sql-tools-mcp" || server?.kind !== "nuget") {
