@@ -143,10 +143,10 @@ differs.
 
 For pyodbc, set `SQL_CONNECTION_STRING` in ODBC keyword form.
 
-Local:
+Local, using the published port from the start recipe:
 
-```
-Driver={ODBC Driver 18 for SQL Server};Server=localhost,1433;Database=appdb;Uid=sa;Pwd=${MSSQL_SA_PASSWORD};TrustServerCertificate=yes
+```bash
+export SQL_CONNECTION_STRING="Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,$HOST_PORT;Database=appdb;Uid=sa;Pwd=${MSSQL_SA_PASSWORD};TrustServerCertificate=yes"
 ```
 
 Cloud, with a system-assigned managed identity on the hosting service:

@@ -149,27 +149,43 @@ even when it does not exist yet.
 Use the canonical connection string shape: `User Id=`/`Password=`/`Database=`,
 `TrustServerCertificate=true`.
 
+SqlPackage reads arguments from a regular response file. The file briefly contains
+the password, so use a local temporary directory that enforces Unix permissions.
+The subshell restricts access to the current user and removes the file on exit.
+
 Schema + data (`.bacpac`):
 
 ```bash
-sqlpackage @<(printf '%s\n' \
-  '/Action:Import' \
-  '/SourceFile:"./mydatabase.bacpac"' \
-  "/TargetConnectionString:\"Server=localhost,$HOST_PORT;Database=appdb;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true\"")
+(
+  set +x
+  umask 077
+  args=$(mktemp) || exit 1
+  trap 'rm -f "$args"' EXIT
+  trap 'exit 1' HUP INT TERM
+  printf '%s\n' \
+    '/Action:Import' \
+    '/SourceFile:"./mydatabase.bacpac"' \
+    "/TargetConnectionString:\"Server=localhost,$HOST_PORT;Database=appdb;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true\"" > "$args" || exit 1
+  sqlpackage @"$args"
+)
 ```
 
 Schema only (`.dacpac`) uses `/Action:Publish`, not Import:
 
 ```bash
-sqlpackage @<(printf '%s\n' \
-  '/Action:Publish' \
-  '/SourceFile:"./myschema.dacpac"' \
-  "/TargetConnectionString:\"Server=localhost,$HOST_PORT;Database=appdb;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true\"")
+(
+  set +x
+  umask 077
+  args=$(mktemp) || exit 1
+  trap 'rm -f "$args"' EXIT
+  trap 'exit 1' HUP INT TERM
+  printf '%s\n' \
+    '/Action:Publish' \
+    '/SourceFile:"./myschema.dacpac"' \
+    "/TargetConnectionString:\"Server=localhost,$HOST_PORT;Database=appdb;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true\"" > "$args" || exit 1
+  sqlpackage @"$args"
+)
 ```
-
-These commands use SqlPackage's response-file support through shell process
-substitution, so the password is not placed in the SqlPackage process arguments
-or written to a persistent file.
 
 If SqlPackage is not installed locally, see [references/sqlpackage-import.md](references/sqlpackage-import.md) for
 install options and a container-based fallback.

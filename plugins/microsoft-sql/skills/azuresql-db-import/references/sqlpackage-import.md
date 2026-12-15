@@ -54,15 +54,24 @@ container; use its default service tier rather than requesting an Azure service
 tier.
 
 ```bash
-sqlpackage @<(printf '%s\n' \
-  '/Action:Import' \
-  '/SourceFile:"./mydatabase.bacpac"' \
-  "/TargetConnectionString:\"Server=localhost,$HOST_PORT;Database=appdb;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true\"" \
-  '/p:CommandTimeout=0')
+(
+  set +x
+  umask 077
+  args=$(mktemp) || exit 1
+  trap 'rm -f "$args"' EXIT
+  trap 'exit 1' HUP INT TERM
+  printf '%s\n' \
+    '/Action:Import' \
+    '/SourceFile:"./mydatabase.bacpac"' \
+    "/TargetConnectionString:\"Server=localhost,$HOST_PORT;Database=appdb;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true\"" \
+    '/p:CommandTimeout=0' > "$args" || exit 1
+  sqlpackage @"$args"
+)
 ```
 
-The response file is supplied through shell process substitution, keeping the
-password out of the SqlPackage process arguments and off persistent storage.
+SqlPackage reads arguments from a regular response file. The file briefly contains
+the password, so use a local temporary directory that enforces Unix permissions.
+The subshell restricts access to the current user and removes the file on exit.
 
 Useful flags:
 

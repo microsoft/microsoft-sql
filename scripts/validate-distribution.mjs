@@ -374,6 +374,10 @@ async function validateCompanionMcp(directory, pluginName, readme) {
   }
   const portable = await readJson(path.join(directory, "mcp.json"));
   const legacy = await readJson(path.join(directory, ".mcp.json"));
+  const claude = await readJson(path.join(directory, ".claude-plugin", "plugin.json"));
+  if (claude?.mcpServers !== "./mcp.json") {
+    fail(`${pluginName}: Claude Code must inherit CONNECTION_STRING through mcp.json`);
+  }
   const codex = await readJson(path.join(directory, ".codex-plugin", "mcp.json"));
   const manifest = await readJson(path.join(directory, ".codex-plugin", "plugin.json"));
   const installation = await readJson(path.join(directory, "mcp-installation.json"));

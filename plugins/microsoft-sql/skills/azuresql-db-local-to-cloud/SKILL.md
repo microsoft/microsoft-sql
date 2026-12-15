@@ -294,8 +294,9 @@ try {
     // READ
     var sel = new SqlCommand("SELECT id, title, done FROM dbo.todo WHERE id = @id;", conn, tx);
     sel.Parameters.AddWithValue("@id", id);
-    using var r = sel.ExecuteReader();
-    while (r.Read()) Console.WriteLine($"{r["id"]} {r["title"]} {r["done"]}");
+    using (var r = sel.ExecuteReader()) {
+        while (r.Read()) Console.WriteLine($"{r["id"]} {r["title"]} {r["done"]}");
+    }
     tx.Commit();
 } catch { tx.Rollback(); throw; }
 ```

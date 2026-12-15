@@ -276,7 +276,8 @@ node seed.mjs
 ## Python: Faker + pyodbc
 
 Same idea with `pyodbc` and ODBC Driver 18. Use `?` placeholders (never f-strings) and
-`fast_executemany` for the child batch.
+`fast_executemany` for the child batch. Export `HOST_PORT` with the published port from
+the start recipe before running `seed.py`.
 
 ```bash
 pip install pyodbc faker
@@ -293,7 +294,7 @@ fake = Faker()
 
 conn = pyodbc.connect(
     "Driver={ODBC Driver 18 for SQL Server};"
-    "Server=localhost,1433;"
+    f"Server=127.0.0.1,{os.environ['HOST_PORT']};"
     "Database=appdb;"                       # selected here, never via USE
     "Uid=sa;"
     f"Pwd={os.environ['MSSQL_SA_PASSWORD']};"   # KeyError when unset: fail fast, no fallback

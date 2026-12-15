@@ -29,11 +29,12 @@ SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" docker e
 
 ## sqlcmd from the host
 
-Use the published host port printed by the start recipe. The
-comma form `localhost,PORT` selects the port.
+Use `127.0.0.1,PORT` with the published port printed by the start recipe.
+ODBC clients (including ODBC `sqlcmd` and pyodbc) can resolve `localhost` to the
+machine's address instead of the loopback address where Docker published the port.
 
 ```bash
-SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" sqlcmd -S "localhost,${HOST_PORT:?Set HOST_PORT to the published host port}" -U sa -C -b \
+SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" sqlcmd -S "127.0.0.1,${HOST_PORT:?Set HOST_PORT to the published host port}" -U sa -C -b \
   -d appdb -Q "SELECT SERVERPROPERTY('Edition') AS Edition;"
 ```
 
@@ -64,7 +65,7 @@ All target `appdb`, which must already exist.
 | --- | --- |
 | ADO.NET / EF Core (SqlClient) | `Server=localhost,<HOST_PORT>;Database=appdb;User Id=sa;Password=<sa-password>;TrustServerCertificate=true` |
 | Go (microsoft/go-mssqldb) | `sqlserver://sa:<sa-password>@localhost:<HOST_PORT>?database=appdb&TrustServerCertificate=true` |
-| Python (pyodbc, ODBC 18) | `Driver={ODBC Driver 18 for SQL Server};Server=localhost,<HOST_PORT>;Database=appdb;Uid=sa;Pwd=<sa-password>;TrustServerCertificate=yes` |
+| Python (pyodbc, ODBC 18) | `Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,<HOST_PORT>;Database=appdb;Uid=sa;Pwd=<sa-password>;TrustServerCertificate=yes` |
 | Python (pymssql) | `pymssql.connect(server="localhost", port=int(os.environ["HOST_PORT"]), user="sa", password=os.environ["MSSQL_SA_PASSWORD"], database="appdb")` |
 | Node.js (mssql / tedious) | `{ server: "localhost", port: Number(process.env.HOST_PORT), user: "sa", password: process.env.MSSQL_SA_PASSWORD, database: "appdb", options: { trustServerCertificate: true } }` |
 | JDBC | `jdbc:sqlserver://localhost:<HOST_PORT>;databaseName=appdb;user=sa;password=<sa-password>;trustServerCertificate=true` |

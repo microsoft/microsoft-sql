@@ -72,11 +72,12 @@ and the skills prefer those tools when they are connected.
 
 The server reads `CONNECTION_STRING` from its process environment. The plugin ships
 without credentials. Set `CONNECTION_STRING` in the environment that launches
-the host, then start a new session. The Codex plugin explicitly forwards this variable. Claude Code
-and Grok expand it when they load the server. If the host runs a background service, restart that
-service with the updated environment. Check `mssql_list_database_connections` to verify the target
-before running queries. See [SQL Tools MCP setup](skills/sql-tools-mcp-setup/SKILL.md) if the list
-is empty. The skills ask before installing software or changing configuration. Until then they use the SQL tool your host already provides (for example the SQL
+the host, then start a new session. Claude Code inherits the variable, Codex explicitly
+forwards it and Grok expands it when loading the server. If the host runs a background
+service, restart that service with the updated environment. Check `mssql_list_database_connections`
+to verify the target before running queries. If the list is empty or shows only a blank
+connection, see [SQL Tools MCP setup](skills/sql-tools-mcp-setup/SKILL.md).
+The skills ask before installing software or changing configuration. Until then they use the SQL tool your host already provides (for example the SQL
 tools in GitHub Copilot for SQL Server Management Studio or another MSSQL MCP server) or run
 [`sqlcmd`](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-utility) from a terminal, and when
 no SQL tool is available they give you the T-SQL to run and interpret the results you paste back.
@@ -122,7 +123,7 @@ end-to-end SQL Server to Azure migration.
 ## SQL Tools MCP server
 
 This plugin configures `Microsoft.SqlServer.SQLtools.MCPserver@1.0.0` through
-`mcp.json`, `.mcp.json` for Claude-compatible hosts, and `.codex-plugin/mcp.json` for Codex.
+`mcp.json` (including Claude Code), `.mcp.json` for Grok, and `.codex-plugin/mcp.json` for Codex.
 The host downloads the package separately. Review its
 [Microsoft software license terms](https://www.nuget.org/packages/Microsoft.SqlServer.SQLtools.MCPserver/1.0.0/License)
 before using it. The repository's MIT license applies to the plugin content, not the MCP package.

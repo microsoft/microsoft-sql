@@ -96,14 +96,33 @@ public class WidgetTests : IClassFixture<AzureSqlFixture>
 
 ## Node / TypeScript: testcontainers + Jest globalSetup/teardown
 
-Packages: `testcontainers`, `mssql`, plus `jest` and `ts-node`. One container for the whole
-Jest run: `globalSetup` starts it and stashes the container + connection string on
-`globalThis`; `globalTeardown` stops it. Use `GenericContainer`, not `MSSQLServerContainer`.
+In a CommonJS project, install the test dependencies and configure `ts-jest` to compile
+the TypeScript setup, teardown and tests. `globalSetup` starts one `GenericContainer` for
+the run and shares the connection through the environment. `globalTeardown` stops it.
+
+```bash
+npm install --save-dev testcontainers mssql jest@30 ts-jest typescript@5 @types/jest @types/node @types/mssql
+```
+
+`tsconfig.json`:
+
+```json
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "commonjs",
+    "esModuleInterop": true,
+    "strict": true,
+    "types": ["node", "jest"]
+  }
+}
+```
 
 `jest.config.js`:
 
 ```js
 module.exports = {
+  preset: "ts-jest",
   globalSetup: "<rootDir>/test/global-setup.ts",
   globalTeardown: "<rootDir>/test/global-teardown.ts",
   testEnvironment: "node",
@@ -127,7 +146,7 @@ export default async function globalSetup() {
     // Wait until the engine answers SELECT 1, not just until the container starts.
     .withWaitStrategy(
       Wait.forSuccessfulCommand(
-        `/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P '${SA}' -C -b -l 2 -Q 'SELECT 1'`,
+        'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 -Q "SELECT 1"',
       ),
     )
     .withStartupTimeout(120_000)
@@ -163,7 +182,7 @@ export default async function globalTeardown() {
 }
 ```
 
-A test reads the mapped connection from the env var set above:
+`test/engine.test.ts` reads the mapped connection from the environment:
 
 ```ts
 import sql from "mssql";
@@ -220,6 +239,8 @@ def sql_connection_string():
     container.start()
     try:
         host = container.get_container_host_ip()
+        if host == "localhost":
+            host = "127.0.0.1"
         port = int(container.get_exposed_port(1433))
 
         # The engine is not ready when the container starts: poll SELECT 1 until it answers.
@@ -250,7 +271,7 @@ def test_engine_is_azure_sql(sql_connection_string):
     host = sql_connection_string.split("Server=")[1].split(";")[0]
     hostname, port = host.split(",")
     with pyodbc.connect(_odbc(hostname, port, "appdb")) as cx:  # appdb selected here, no USE
-        edition = cx.execute("SELECT SERVERPROPERTY('EngineEdition')").fetchval()
+        edition = cx.execute("SELECT CAST(SERVERPROPERTY('EngineEdition') AS int)").fetchval()
         assert edition == 5
 ```
 

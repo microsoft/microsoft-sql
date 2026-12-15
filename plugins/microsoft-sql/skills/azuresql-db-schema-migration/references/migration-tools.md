@@ -76,7 +76,7 @@ Notes:
   ```
 - Generate an idempotent script to review before applying:
   `dotnet ef migrations script -i -o migrate.sql`, then apply with
-  `SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" sqlcmd -S "localhost,$HOST_PORT" -U sa -C -b -d appdb -i migrate.sql`.
+  `SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" sqlcmd -S "127.0.0.1,$HOST_PORT" -U sa -C -b -d appdb -i migrate.sql`.
 
 ## Prisma (Node)
 
@@ -158,7 +158,9 @@ export default defineConfig({
 Alembic uses a SQLAlchemy URL. With pyodbc and ODBC Driver 18:
 
 ```bash
-export SQL_CONNECTION_STRING="mssql+pyodbc://sa:$MSSQL_SA_PASSWORD@localhost,1433/appdb?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes"
+encoded=$(python -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["MSSQL_SA_PASSWORD"], safe=""))')
+export SQL_CONNECTION_STRING="mssql+pyodbc://sa:$encoded@127.0.0.1:$HOST_PORT/appdb?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes"
+unset encoded
 alembic upgrade head
 ```
 
@@ -166,7 +168,8 @@ In `alembic/env.py`, read the env var instead of hardcoding:
 
 ```python
 import os
-config.set_main_option("sqlalchemy.url", os.environ["SQL_CONNECTION_STRING"])
+# Escape percent signs from URL encoding for Alembic's ConfigParser.
+config.set_main_option("sqlalchemy.url", os.environ["SQL_CONNECTION_STRING"].replace("%", "%%"))
 ```
 
 Notes:
@@ -178,21 +181,29 @@ Notes:
 
 ## SqlPackage / DACPAC
 
-Use SqlPackage response-file support through shell process substitution so
-Publish and Extract receive the password without placing it in process
-arguments or a persistent file.
+SqlPackage reads arguments from a regular response file. The file briefly contains
+the password, so use a local temporary directory that enforces Unix permissions.
+The subshell restricts access to the current user and removes the file on exit.
 
 Publish a DACPAC to `appdb`:
 
 ```bash
-sqlpackage @<(printf '%s\n' \
-  '/Action:Publish' \
-  '/SourceFile:"./app.dacpac"' \
-  "/TargetServerName:\"localhost,$HOST_PORT\"" \
-  '/TargetDatabaseName:"appdb"' \
-  '/TargetUser:"sa"' \
-  "/TargetPassword:\"$MSSQL_SA_PASSWORD\"" \
-  '/TargetTrustServerCertificate:"true"')
+(
+  set +x
+  umask 077
+  args=$(mktemp) || exit 1
+  trap 'rm -f "$args"' EXIT
+  trap 'exit 1' HUP INT TERM
+  printf '%s\n' \
+    '/Action:Publish' \
+    '/SourceFile:"./app.dacpac"' \
+    "/TargetServerName:\"localhost,$HOST_PORT\"" \
+    '/TargetDatabaseName:"appdb"' \
+    '/TargetUser:"sa"' \
+    "/TargetPassword:\"$MSSQL_SA_PASSWORD\"" \
+    '/TargetTrustServerCertificate:"true"' > "$args" || exit 1
+  sqlpackage @"$args"
+)
 ```
 
 Notes:
@@ -201,14 +212,22 @@ Notes:
   master provisioning step create the database, then publish schema into it.
 - Extract the current schema for diffing:
   ```bash
-  sqlpackage @<(printf '%s\n' \
-    '/Action:Extract' \
-    "/SourceServerName:\"localhost,$HOST_PORT\"" \
-    '/SourceDatabaseName:"appdb"' \
-    '/SourceUser:"sa"' \
-    "/SourcePassword:\"$MSSQL_SA_PASSWORD\"" \
-    '/SourceTrustServerCertificate:"true"' \
-    '/TargetFile:"./app.dacpac"')
+  (
+    set +x
+    umask 077
+    args=$(mktemp) || exit 1
+    trap 'rm -f "$args"' EXIT
+    trap 'exit 1' HUP INT TERM
+    printf '%s\n' \
+      '/Action:Extract' \
+      "/SourceServerName:\"localhost,$HOST_PORT\"" \
+      '/SourceDatabaseName:"appdb"' \
+      '/SourceUser:"sa"' \
+      "/SourcePassword:\"$MSSQL_SA_PASSWORD\"" \
+      '/SourceTrustServerCertificate:"true"' \
+      '/TargetFile:"./app.dacpac"' > "$args" || exit 1
+    sqlpackage @"$args"
+  )
   ```
 
 ## Common failures
