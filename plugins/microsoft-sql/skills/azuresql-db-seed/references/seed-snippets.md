@@ -4,6 +4,7 @@ Copy-pasteable recipes to fill **appdb** with realistic sample data. Every snipp
 container is running (named `sqldb`) and **appdb is already provisioned on a master connection**:
 
 ```bash
+export MSYS_NO_PATHCONV=1
 SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
   -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
 ```
@@ -91,6 +92,7 @@ SELECT (SELECT COUNT(*) FROM dbo.author) AS authors,
 Run it against appdb (note `-d appdb`, and `-i` to read the file piped in):
 
 ```bash
+export MSYS_NO_PATHCONV=1
 SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD -i "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd \
   -S localhost -U sa -C -b -d appdb -i /dev/stdin < seed.sql
 ```
@@ -98,6 +100,7 @@ SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD -i "${CONTAINE
 If you would rather copy the file into the container first:
 
 ```bash
+export MSYS_NO_PATHCONV=1
 docker cp seed.sql "${CONTAINER_NAME:-sqldb}":/tmp/seed.sql
 SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd \
   -S localhost -U sa -C -b -d appdb -i /tmp/seed.sql
@@ -187,12 +190,14 @@ tools image, so run it via `docker exec`. Copy the file in first, and stage into
 columns match the CSV so the `IDENTITY` column is not in the mapping:
 
 ```bash
+export MSYS_NO_PATHCONV=1
 docker cp authors.csv "${CONTAINER_NAME:-sqldb}":/tmp/authors.csv
 
 # Create a staging table that matches the CSV (no identity column).
 SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d appdb \
   -Q "DROP TABLE IF EXISTS dbo.author_stage; CREATE TABLE dbo.author_stage (full_name NVARCHAR(200), country NVARCHAR(100));"
 
+# Enter the administrator password at the bcp prompt in an interactive terminal.
 # -c character mode, -t field terminator, -F 2 first data row (skip header), -d appdb target db,
 # -u trusts the container's self-signed cert (bcp uses ODBC Driver 18, which validates certs by default).
 docker exec -it "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/bcp dbo.author_stage in /tmp/authors.csv \

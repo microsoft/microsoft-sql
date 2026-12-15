@@ -437,7 +437,7 @@ DECLARE @TopN INT = {{TopN}};  -- default: 20
     INNER JOIN sys.query_store_runtime_stats_interval rsi
         ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
     -- Include overlapping Query Store intervals. Aggregates may include earlier executions.
-WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
       AND q.is_internal_query = 0
     GROUP BY q.query_id, q.query_hash
     ORDER BY total_wait_ms DESC

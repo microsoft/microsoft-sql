@@ -20,8 +20,8 @@ argument-hint: "[TopN] [DataIoThreshold] [ConfirmLookbackMinutes] [HistoryLookba
   (`mssql_list_database_connections`, `mssql_connect_database`, then `mssql_execute_query`); any
   other SQL tool the agent host provides for running T-SQL and reading result sets;
   [`sqlcmd`](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-utility) from a terminal. If the
-  SQL Tools MCP server is not connected or lists no connections, use the SQL tools in the Visual Studio Code MSSQL extension; this plugin does not ship the standalone SQL Tools MCP server
-  skill, which asks before installing or configuring anything. If no SQL tool can be made available,
+  SQL Tools MCP server is not connected or lists no connections, use the SQL tools in the VS Code MSSQL extension.
+  Ask before installing or configuring anything. If no SQL tool can be made available,
   give the user the T-SQL to run and ask for the results.
 - Least privilege: connect that tool with a diagnostic login that cannot write, for example one that
   holds only `VIEW SERVER PERFORMANCE STATE` (`VIEW SERVER STATE` before SQL Server 2022) or, on Azure
@@ -217,7 +217,7 @@ of up to five plans with the most physical reads. Report this limit when describ
 |---------|----------------|
 | Table scan on large table | Create clustered index or nonclustered index on filter/join columns |
 | Clustered index scan | Add covering nonclustered index with INCLUDE columns |
-| Scan with low selectivity predicate | Functions on columns or implicit conversions prevent seeks |
+| Scan with a low-selectivity predicate | A scan may be appropriate when many rows qualify. Compare rows read with rows returned |
 | `has_index_scan` with `has_seek_plan_warning` | Check that the conversion affects the scanned key. For `CONVERT_IMPLICIT`, align parameter and column types. For an explicit cast on the column, consider rewriting the predicate. Verify the resulting plan and physical reads. |
 | No anti-patterns detected in Step 6 and Step 6b | Data IO may be legitimate — focus on buffer pool and storage tier |
 

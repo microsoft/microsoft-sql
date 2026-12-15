@@ -48,8 +48,8 @@ This skill is an orchestration layer. All SQL and detailed templates live under 
   for running T-SQL and reading result sets;
   [`sqlcmd`](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-utility) from a terminal. Use it
   for metadata discovery, session inspection, DDL execution, and verification. If the SQL Tools MCP
-  server is not connected or lists no connections, follow the SQL tools of the Visual Studio Code MSSQL extension; this plugin does not ship the standalone SQL Tools MCP server, which
-  asks before installing or configuring anything. If no SQL tool can be made available, provide the
+  server is not connected or lists no connections, use the SQL tools in the VS Code MSSQL extension.
+  Ask before installing or configuring anything. If no SQL tool can be made available, provide the
   T-SQL for the user to review and run, then ask for the results.
 
 ## Loading References

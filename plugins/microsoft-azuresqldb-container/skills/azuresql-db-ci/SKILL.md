@@ -67,7 +67,7 @@ jobs:
           MSSQL_SA_PASSWORD: ${{ secrets.MSSQL_SA_PASSWORD }}
           SQLCMDPASSWORD: ${{ secrets.MSSQL_SA_PASSWORD }}
         ports:
-          - 1433:1433
+          - "127.0.0.1:1433:1433"
         # Health check runs INSIDE the container; -b makes a SQL error set the exit
         # code so transient startup errors (e.g. Msg 913) are retried, not masked.
         options: >-
@@ -83,7 +83,7 @@ jobs:
       # via docker exec into the service container (runner needs no sqlcmd).
       - name: Provision appdb
         run: |
-          CID=$(docker ps --filter "ancestor=mcr.microsoft.com/mssql/azure-sql-db-server:latest" --format '{{.ID}}')
+          CID="${{ job.services.sqldb.id }}"
           docker exec "$CID" /opt/mssql-tools18/bin/sqlcmd \
             -S localhost -U sa -C -b \
             -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
@@ -91,7 +91,7 @@ jobs:
       # Optional: seed appdb (no auto-seed). Copy the file in, then run it against appdb.
       - name: Seed appdb
         run: |
-          CID=$(docker ps --filter "ancestor=mcr.microsoft.com/mssql/azure-sql-db-server:latest" --format '{{.ID}}')
+          CID="${{ job.services.sqldb.id }}"
           docker cp seed.sql "$CID:/tmp/seed.sql"
           docker exec "$CID" /opt/mssql-tools18/bin/sqlcmd \
             -S localhost -U sa -C -b -d appdb -i /tmp/seed.sql

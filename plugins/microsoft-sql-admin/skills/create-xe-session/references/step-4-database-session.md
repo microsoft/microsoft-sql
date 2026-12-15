@@ -65,6 +65,7 @@ ALTER EVENT SESSION [{{SessionName}}] ON DATABASE STATE = START;
 ## Verify
 
 Re-run the existing-session check and report catalog existence plus actual runtime state.
+
 Check each installed predicate against the requested scope, duration and text filters. Report any missing or different filter before relying on the capture.
 
 ```sql

@@ -86,9 +86,11 @@ The server sends telemetry to Microsoft by default. To turn it off, set
 
 Hosts ask for your approval before they run one of the server's tools. In Codex, keep the default prompts or set tool permissions for the plugin under
 `[plugins."microsoft-sql-admin@microsoft-sql".mcp_servers.sql-tools]` in `config.toml`.
-If Codex filters CONNECTION_STRING, use the [standalone Codex setup](skills/sql-tools-mcp-setup/SKILL.md#codex).
+If Codex filters `CONNECTION_STRING`, use the [standalone Codex setup](skills/sql-tools-mcp-setup/SKILL.md#codex).
 Only use `[mcp_servers.sql-tools]` for a standalone server with a configured transport.
 In Cursor CLI, review the permissions for `Mcp(sql-tools:*)` in `.cursor/cli.json` before allowing tools.
+
+Some hosts limit the length of tool names after adding the plugin and server prefixes. If `mssql_list_database_connections` is missing in Antigravity, check the host diagnostics and configure the [standalone server](skills/sql-tools-mcp-setup/SKILL.md) with a short server name instead. Avoid enabling both copies.
 
 Install `microsoft-sql` alongside this plugin for application development. That plugin does not
 declare a second MCP server; its skills can use the administration plugin's connected server.

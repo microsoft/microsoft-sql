@@ -54,7 +54,9 @@ container starts. You then do not need a post-init `CREATE LOGIN` or
 Replace the placeholders and the host path to your `.pfx`:
 
 ```bash
-docker run -d --name sqldb \
+export MSYS_NO_PATHCONV=1
+export MSSQL_SA_PASSWORD="${MSSQL_SA_PASSWORD:?Set the administrator password}"
+docker run -d --name "${CONTAINER_NAME:-sqldb}" \
   -e "ACCEPT_EULA=Y" \
   -e MSSQL_SA_PASSWORD \
   -e "MSSQL_AAD_CLIENT_ID=<client-id>" \

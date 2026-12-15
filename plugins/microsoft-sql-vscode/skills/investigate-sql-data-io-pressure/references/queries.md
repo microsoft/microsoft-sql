@@ -1,3 +1,5 @@
+For XML queries with ODBC `sqlcmd`, use `sqlcmd -I` to enable `QUOTED_IDENTIFIER`.
+
 ## Step 1: Detect Platform and Confirm Data IO Pressure
 
 ```sql

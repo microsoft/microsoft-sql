@@ -38,6 +38,7 @@ for restoring an existing `.bacpac` use **azuresql-db-import**.
 Seeding into a database that does not exist fails. Create appdb on a **master** connection first:
 
 ```bash
+export MSYS_NO_PATHCONV=1
 SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
   -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
 ```
@@ -92,6 +93,7 @@ stack and need the matching runnable recipe:
 container's self-signed certificate, `-F 2` skips the header row):
 
 ```bash
+export MSYS_NO_PATHCONV=1
 docker cp authors.csv "${CONTAINER_NAME:-sqldb}":/tmp/authors.csv
 docker exec -it "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/bcp dbo.author_stage in /tmp/authors.csv \
   -S localhost -U sa -d appdb -u -c -t ',' -F 2

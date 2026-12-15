@@ -46,8 +46,8 @@ After identifying the bottleneck, use `investigate-sql-cpu-pressure`, `investiga
   (`mssql_list_database_connections`, `mssql_connect_database`, then `mssql_execute_query`); any
   other SQL tool the agent host provides for running T-SQL and reading result sets;
   [`sqlcmd`](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-utility) from a terminal. If the
-  SQL Tools MCP server is not connected or lists no connections, use the SQL tools in the Visual Studio Code MSSQL extension; this plugin does not ship the standalone SQL Tools MCP server
-  skill, which asks before installing or configuring anything. If no SQL tool can be made available,
+  SQL Tools MCP server is not connected or lists no connections, use the SQL tools in the VS Code MSSQL extension.
+  Ask before installing or configuring anything. If no SQL tool can be made available,
   give the user the T-SQL to run and ask for the results.
 - Least privilege: connect that tool with a diagnostic login that cannot write, for example one that
   holds only `VIEW SERVER PERFORMANCE STATE` (`VIEW SERVER STATE` before SQL Server 2022) or, on Azure

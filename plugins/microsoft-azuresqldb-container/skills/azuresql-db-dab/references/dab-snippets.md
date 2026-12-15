@@ -115,6 +115,7 @@ DAB serves whatever is in the table; to see non-empty results, seed after
 `appdb` exists:
 
 ```bash
+export MSYS_NO_PATHCONV=1
 (
 set +x
 if [ -z "${MSSQL_SA_PASSWORD:-}" ]; then

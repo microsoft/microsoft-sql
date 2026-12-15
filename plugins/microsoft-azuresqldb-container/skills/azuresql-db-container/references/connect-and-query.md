@@ -22,6 +22,7 @@ avoid a dependency at all). Use `-C` to trust the self-signed certificate and
 `-b` so a SQL error sets the exit code.
 
 ```bash
+export MSYS_NO_PATHCONV=1
 SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" docker exec -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
   -d appdb -Q "SELECT DB_NAME() AS db, SERVERPROPERTY('EngineEdition') AS EngineEdition;"
 ```

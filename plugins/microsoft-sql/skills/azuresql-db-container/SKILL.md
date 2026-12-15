@@ -112,7 +112,7 @@ echo "ready on localhost,$HOST_PORT"
 
 **Keep the image current.** An existing container keeps its original image. To upgrade, pull the image, choose a new `CONTAINER_NAME` and a different host port, migrate the data, verify it, then switch the connection string. Keep the old container until the migration is verified.
 
- `latest` is a moving tag. A plain `docker run` reuses the
+`latest` is a moving tag. A plain `docker run` reuses the
 `:latest` already on disk, so an old pull silently keeps running an older engine and misses recent fixes. Pull
 explicitly to get the newest build:
 

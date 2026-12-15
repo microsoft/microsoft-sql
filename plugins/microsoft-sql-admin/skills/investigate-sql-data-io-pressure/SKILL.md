@@ -217,7 +217,7 @@ of up to five plans with the most physical reads. Report this limit when describ
 |---------|----------------|
 | Table scan on large table | Create clustered index or nonclustered index on filter/join columns |
 | Clustered index scan | Add covering nonclustered index with INCLUDE columns |
-| Scan with low selectivity predicate | Functions on columns or implicit conversions prevent seeks |
+| Scan with a low-selectivity predicate | A scan may be appropriate when many rows qualify. Compare rows read with rows returned |
 | `has_index_scan` with `has_seek_plan_warning` | Check that the conversion affects the scanned key. For `CONVERT_IMPLICIT`, align parameter and column types. For an explicit cast on the column, consider rewriting the predicate. Verify the resulting plan and physical reads. |
 | No anti-patterns detected in Step 6 and Step 6b | Data IO may be legitimate — focus on buffer pool and storage tier |
 

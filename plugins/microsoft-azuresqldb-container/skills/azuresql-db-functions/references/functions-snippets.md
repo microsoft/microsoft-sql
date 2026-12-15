@@ -119,6 +119,7 @@ def todo_trigger(todo: str) -> None:
 ## Run and verify locally
 
 ```bash
+export MSYS_NO_PATHCONV=1
 # 1. Container running + appdb + dbo.ToDo table with a PRIMARY KEY on Id.
 # 2. For the trigger, enable Change Tracking (see event-driven.md).
 func start           # http://localhost:7071/api/<route>

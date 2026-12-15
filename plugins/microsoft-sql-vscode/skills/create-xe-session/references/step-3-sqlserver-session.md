@@ -117,3 +117,13 @@ ALTER EVENT SESSION [{{SessionName}}] ON SERVER STATE = START;
 ## Verify
 
 Re-run the existing-session check and report catalog existence plus actual runtime state.
+
+Check each installed predicate against the requested scope, duration and text filters. Report any missing or different filter before relying on the capture.
+
+```sql
+SELECT e.name, e.predicate
+FROM sys.server_event_sessions AS s
+JOIN sys.server_event_session_events AS e ON e.event_session_id = s.event_session_id
+WHERE s.name = N'{{EscapedSessionName}}'
+OPTION (MAXDOP 1);
+```
