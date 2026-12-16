@@ -1,6 +1,6 @@
 # Microsoft SQL migration
 
-`microsoft-sql-migration` · Version 1.0.0
+`microsoft-sql-migration` · Version 1.1.0
 
 Plan and execute SQL Server migrations to Azure, including target selection, readiness assessment, prerequisite planning, SKU sizing, BACPAC, backup and restore, Log Replay Service, and post-migration validation.
 

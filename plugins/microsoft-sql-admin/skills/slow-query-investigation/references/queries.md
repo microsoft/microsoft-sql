@@ -83,39 +83,48 @@ Include the detected environment info in the report header.
 
 > **Requires**: Query Store active (`READ_WRITE` or `READ_ONLY` from Step 0)
 
-Execute this query to identify queries with inconsistent performance:
+Rank queries by the population coefficient of variation across successful executions. The calculation combines within-row duration variance and differences between row means, weighted by executions. Report the sample count, including when all observations come from one interval. The lookback includes whole runtime statistics rows whose last execution falls in the window.
 
 ```sql
+WITH observations AS (
+    SELECT q.query_id, q.query_hash, p.plan_id, rs.runtime_stats_interval_id,
+           rs.count_executions, rs.avg_duration, rs.stdev_duration,
+           rs.min_duration, rs.max_duration, rs.avg_logical_io_reads, rs.avg_cpu_time,
+           SUM(rs.avg_duration * rs.count_executions) OVER (PARTITION BY q.query_id)
+               / SUM(rs.count_executions) OVER (PARTITION BY q.query_id) AS query_mean
+    FROM sys.query_store_query AS q
+    JOIN sys.query_store_plan AS p ON p.query_id = q.query_id
+    JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id
+    WHERE q.is_internal_query = 0 AND rs.execution_type = 0 AND rs.count_executions > 0
+      AND rs.last_execution_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, SYSUTCDATETIME())
+), totals AS (
+    SELECT query_id, query_hash, COUNT(DISTINCT plan_id) AS plans,
+           COUNT(DISTINCT runtime_stats_interval_id) AS intervals,
+           SUM(count_executions) AS executions, MAX(query_mean) AS mean_us,
+           MIN(min_duration) AS min_us, MAX(max_duration) AS max_us,
+           SQRT(SUM(count_executions * (
+               CASE WHEN count_executions = 1 THEN 0 ELSE POWER(stdev_duration, 2) END
+               + POWER(avg_duration - query_mean, 2)
+           )) / SUM(count_executions)) AS sd_us,
+           SUM(avg_logical_io_reads * count_executions) / SUM(count_executions) AS mean_reads,
+           SUM(avg_cpu_time * count_executions) / SUM(count_executions) AS mean_cpu_us
+    FROM observations
+    GROUP BY query_id, query_hash
+    HAVING SUM(count_executions) >= 2 AND MAX(query_mean) > 0
+       AND COUNT(CASE WHEN count_executions > 1 AND stdev_duration IS NULL THEN 1 END) = 0
+)
 SELECT TOP ({{TopN}})
-    q.query_id AS [Query ID],
-    q.query_hash AS [Query Hash],
-    COUNT(DISTINCT p.plan_id) AS [Plan Count],
-    COUNT(rs.runtime_stats_id) AS [Execution Intervals],
-    CAST(MIN(rs.avg_duration / 1000.0) AS NUMERIC(18,1)) AS [Min Avg Duration (ms)],
-    CAST(MAX(rs.avg_duration / 1000.0) AS NUMERIC(18,1)) AS [Max Avg Duration (ms)],
-    CAST(SUM(rs.avg_duration * rs.count_executions) / NULLIF(SUM(rs.count_executions), 0) / 1000.0 AS NUMERIC(18,1)) AS [Overall Avg Duration (ms)],
-    CAST(STDEV(rs.avg_duration / 1000.0) AS NUMERIC(18,1)) AS [StdDev Duration (ms)],
-    CAST(
-        CASE WHEN SUM(rs.avg_duration * rs.count_executions) / NULLIF(SUM(rs.count_executions), 0) > 0
-             THEN (STDEV(rs.avg_duration) / (SUM(rs.avg_duration * rs.count_executions) / NULLIF(SUM(rs.count_executions), 0))) * 100
-             ELSE 0
-        END AS NUMERIC(18,1)
-    ) AS [Coefficient of Variation %],
-    SUM(rs.count_executions) AS [Total Executions],
-    CAST(SUM(rs.avg_logical_io_reads * rs.count_executions) / NULLIF(SUM(rs.count_executions), 0) AS NUMERIC(18,1)) AS [Avg Logical Reads],
-    CAST(SUM(rs.avg_cpu_time * rs.count_executions) / NULLIF(SUM(rs.count_executions), 0) / 1000.0 AS NUMERIC(18,1)) AS [Avg CPU Time (ms)]
-FROM sys.query_store_query q
-INNER JOIN sys.query_store_plan p
-    ON q.query_id = p.query_id
-INNER JOIN sys.query_store_runtime_stats rs
-    ON p.plan_id = rs.plan_id
-INNER JOIN sys.query_store_runtime_stats_interval rsi
-    ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
-  AND q.is_internal_query = 0
-GROUP BY q.query_id, q.query_hash
-HAVING COUNT(rs.runtime_stats_id) >= 2
-ORDER BY [Coefficient of Variation %] DESC
+    query_id AS [Query ID], query_hash AS [Query Hash], plans AS [Plan Count],
+    intervals AS [Execution Intervals], executions AS [Total Executions],
+    CAST(min_us / 1000.0 AS NUMERIC(18,1)) AS [Min Duration (ms)],
+    CAST(max_us / 1000.0 AS NUMERIC(18,1)) AS [Max Duration (ms)],
+    CAST(mean_us / 1000.0 AS NUMERIC(18,1)) AS [Overall Avg Duration (ms)],
+    CAST(sd_us / 1000.0 AS NUMERIC(18,1)) AS [StdDev Duration (ms)],
+    CAST(100.0 * sd_us / mean_us AS NUMERIC(18,1)) AS [Coefficient of Variation %],
+    CAST(mean_reads AS NUMERIC(18,1)) AS [Avg Logical Reads],
+    CAST(mean_cpu_us / 1000.0 AS NUMERIC(18,1)) AS [Avg CPU Time (ms)]
+FROM totals
+ORDER BY sd_us / mean_us DESC, query_id
 OPTION (MAXDOP 1);
 ```
 
@@ -125,17 +134,13 @@ OPTION (MAXDOP 1);
 - **CV% 50–100%**: High variability — likely indicates intermittent issues. Cross-reference with Steps 2–4 for root cause.
 - **CV% < 50%**: Moderate variability — may be normal for queries with varying data volumes. Less urgent.
 - **Plan Count > 1**: Multiple plans suggest parameter sniffing or plan instability. Check Step 4.
-- **High StdDev with low Plan Count (1)**: Points to external factors (blocking, resource contention) rather than plan changes.
+- **High StdDev with one plan**: Check whether input volume, blocking or resource availability varied while that plan was reused.
 - **No rows returned**: The issue may not be occurring during the lookback window. Suggest expanding `LookbackMinutes` to 1440 (24h) or 10080 (7 days).
 
 #### What to Do
 
-- **CV% > 100% with Plan Count > 1**: This is likely parameter sniffing or plan regression. Proceed to Step 4 to confirm, then, if the plan passes the forcing check at the end of Step 4, recommend forcing the best plan (run only after the user explicitly confirms this command; roll back with `sp_query_store_unforce_plan`):
-  ```sql
-  EXEC sp_query_store_force_plan @query_id = <Query ID>, @plan_id = <best_plan_id>;
-  
-```
-- **CV% > 100% with Plan Count = 1**: External factors (blocking, resource contention). Proceed to Step 2 for wait analysis and Step 5 for time-of-day correlation.
+- **CV% > 100% with Plan Count > 1**: Compare the plans in Step 4. Record which intervals, inputs and workload conditions each plan served before proposing a cause or remedy.
+- **CV% > 100% with Plan Count = 1**: Compare representative inputs. Proceed to Step 2 for wait analysis and Step 5 for time-of-day correlation.
 - **High Avg Logical Reads**: Run the `missing-index-analysis` skill to check for missing indexes on the affected queries.
 - **High Avg CPU Time with low Logical Reads**: Investigate scalar UDFs, complex expressions, or implicit conversions in the query. Consider rewriting.
 - **All top queries share high variability**: Likely a systemic issue (resource throttling, blocking) rather than individual query problems. Run the `investigate-sql-cpu-pressure` skill or the `investigate-sql-data-io-pressure` skill.
@@ -167,7 +172,8 @@ INNER JOIN sys.query_store_wait_stats ws
     ON p.plan_id = ws.plan_id
 INNER JOIN sys.query_store_runtime_stats_interval rsi
     ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+-- Include overlapping Query Store intervals. Aggregates may include earlier executions.
+WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
   AND q.is_internal_query = 0
 GROUP BY q.query_id, q.query_hash, ws.wait_category_desc
 ORDER BY [Total Wait Time (ms)] DESC
@@ -205,7 +211,7 @@ than their historical baseline — a hallmark of plan regressions and a top caus
     INNER JOIN sys.query_store_runtime_stats rs ON p.plan_id = rs.plan_id
     INNER JOIN sys.query_store_runtime_stats_interval rsi
         ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-    WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
       AND q.is_internal_query = 0
     GROUP BY q.query_id
 ),
@@ -225,8 +231,8 @@ historical AS (
         ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
     -- Historical baseline: 7 days back, excluding the recent lookback window.
     -- Ensure LookbackMinutes < 10080 (7 days) to avoid overlap.
-    WHERE rsi.start_time >= DATEADD(DAY, -7, GETUTCDATE())
-      AND rsi.start_time < DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    WHERE rsi.end_time > DATEADD(DAY, -7, GETUTCDATE())
+      AND rsi.end_time <= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
       AND q.is_internal_query = 0
       -- Only look at queries that also appear in the recent window (reduces scan scope)
       AND q.query_id IN (SELECT query_id FROM recent)
@@ -262,13 +268,13 @@ OPTION (MAXDOP 1);
 
 - **Regression Factor > 5×**: Severe regression — likely a plan change due to statistics update, schema change, or parameter sniffing. Prioritize immediately.
 - **Regression Factor 2–5×**: Significant regression — investigate whether a new plan was introduced. Check Plan Count.
-- **High Regression Factor + Plan Count > 1**: Strong indicator of plan regression. Use Query Store to identify the good vs bad plan and consider forcing the good plan.
+- **High Regression Factor + Plan Count > 1**: Compare the plans' execution timelines and representative inputs to see whether a plan change explains the regression.
 - **High Regression Factor + Plan Count = 1**: Same plan but worse performance — could be data growth, increased concurrency, or resource contention rather than a plan change.
 - **No rows returned**: No queries regressed beyond the `{{RegressionFactor}}` threshold. This is good — the issue may be caused by blocking or resource-level contention rather than plan changes.
 
 #### What to Do
 
-- **Regression detected with Plan Count > 1**: A new, worse plan was introduced. Recommend forcing the previous good plan if it passes the forcing check at the end of Step 4 (the `SELECT` is read-only; run the `EXEC` only after the user explicitly confirms it; roll back with `sp_query_store_unforce_plan`):
+- **Regression detected with Plan Count > 1**: Check whether a change in the plan actually used coincided with the regression. Consider the previous plan only after comparing representative inputs and completing the forcing check at the end of Step 4 (the `SELECT` is read-only; run the `EXEC` only after the user explicitly confirms it; roll back with `sp_query_store_unforce_plan`):
   ```sql
   -- Identify the best historical plan for the regressed query (average duration per plan, in microseconds)
   SELECT p.plan_id,
@@ -287,7 +293,7 @@ OPTION (MAXDOP 1);
   
 ```
 - **Regression detected with Plan Count = 1**: Same plan but degraded — investigate data growth, increased concurrency, or stale statistics. Run Step 6 to check statistics freshness.
-- **Both CPU and Reads regressed**: Plan change is almost certain. Check if an index was dropped, a schema changed, or statistics were rebuilt around the regression timeframe.
+- **Both CPU and reads increased**: Check row counts, plans and index or statistics changes around the regression.
 - **CPU regressed but Reads stable**: Could be increased parallelism overhead or CPU throttling (Azure SQL). Check resource consumption against service-tier limits with `sys.dm_db_resource_stats`.
 - **Multiple queries regressed simultaneously**: Suggests a global event (statistics rebuild, failover, service tier change). Check database event logs.
 
@@ -295,15 +301,43 @@ OPTION (MAXDOP 1);
 
 > **Requires**: Query Store active (`READ_WRITE` or `READ_ONLY` from Step 0)
 
-Execute this query to find queries with multiple plans that show dramatically
-different performance per plan — the signature of parameter sniffing:
+Compare successful executions for up to `{{TopN}}` queries, ranked by the largest
+absolute difference in mean plan duration. Each runtime statistics row contributes
+in proportion to its execution count. Rows whose last execution falls within the
+lookback can also include earlier executions from the same interval.
 
 ```sql
-SELECT TOP ({{TopN}})
+WITH plan_stats AS (
+    SELECT
+        p.query_id, p.plan_id, p.is_forced_plan,
+        SUM(rs.avg_duration * rs.count_executions) / NULLIF(SUM(rs.count_executions), 0) AS avg_duration,
+        MIN(rs.min_duration) AS min_duration,
+        MAX(rs.max_duration) AS max_duration,
+        SUM(rs.avg_cpu_time * rs.count_executions) / NULLIF(SUM(rs.count_executions), 0) AS avg_cpu_time,
+        SUM(rs.avg_logical_io_reads * rs.count_executions) / NULLIF(SUM(rs.count_executions), 0) AS avg_logical_io_reads,
+        SUM(rs.avg_physical_io_reads * rs.count_executions) / NULLIF(SUM(rs.count_executions), 0) AS avg_physical_io_reads,
+        SUM(rs.avg_rowcount * rs.count_executions) / NULLIF(SUM(rs.count_executions), 0) AS avg_rowcount,
+        SUM(rs.count_executions) AS count_executions
+    FROM sys.query_store_plan AS p
+    JOIN sys.query_store_query AS q ON q.query_id = p.query_id
+    JOIN sys.query_store_runtime_stats AS rs ON rs.plan_id = p.plan_id
+    WHERE q.is_internal_query = 0 AND rs.execution_type = 0
+      AND rs.last_execution_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, SYSUTCDATETIME())
+    GROUP BY p.query_id, p.plan_id, p.is_forced_plan
+    HAVING SUM(rs.count_executions) > 0
+), candidates AS (
+    SELECT TOP ({{TopN}}) query_id,
+           MAX(avg_duration) - MIN(avg_duration) AS duration_gap
+    FROM plan_stats
+    GROUP BY query_id
+    HAVING COUNT(*) > 1
+    ORDER BY duration_gap DESC, query_id
+)
+SELECT
     q.query_id AS [Query ID],
     q.query_hash AS [Query Hash],
-    p.plan_id AS [Plan ID],
-    p.is_forced_plan AS [Is Forced],
+    rs.plan_id AS [Plan ID],
+    rs.is_forced_plan AS [Is Forced],
     CAST(rs.avg_duration / 1000.0 AS NUMERIC(18,1)) AS [Avg Duration (ms)],
     CAST(rs.min_duration / 1000.0 AS NUMERIC(18,1)) AS [Min Duration (ms)],
     CAST(rs.max_duration / 1000.0 AS NUMERIC(18,1)) AS [Max Duration (ms)],
@@ -312,52 +346,26 @@ SELECT TOP ({{TopN}})
     CAST(rs.avg_physical_io_reads AS NUMERIC(18,0)) AS [Avg Physical Reads],
     rs.count_executions AS [Executions],
     CAST(rs.avg_rowcount AS NUMERIC(18,0)) AS [Avg Rowcount]
-FROM sys.query_store_query q
-INNER JOIN sys.query_store_plan p ON q.query_id = p.query_id
-CROSS APPLY (
-    SELECT
-        AVG(rs2.avg_duration) AS avg_duration,
-        MIN(rs2.min_duration) AS min_duration,
-        MAX(rs2.max_duration) AS max_duration,
-        AVG(rs2.avg_cpu_time) AS avg_cpu_time,
-        AVG(rs2.avg_logical_io_reads) AS avg_logical_io_reads,
-        AVG(rs2.avg_physical_io_reads) AS avg_physical_io_reads,
-        SUM(rs2.count_executions) AS count_executions,
-        AVG(rs2.avg_rowcount) AS avg_rowcount
-    FROM sys.query_store_runtime_stats rs2
-    INNER JOIN sys.query_store_runtime_stats_interval rsi2
-        ON rs2.runtime_stats_interval_id = rsi2.runtime_stats_interval_id
-    WHERE rs2.plan_id = p.plan_id
-      AND rsi2.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
-) rs
-WHERE q.is_internal_query = 0
-  -- Only consider queries with multiple plans created within the lookback window
-  AND EXISTS (
-    SELECT 1
-    FROM sys.query_store_plan p2
-    WHERE p2.query_id = q.query_id
-      AND p2.last_execution_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
-    HAVING COUNT(DISTINCT p2.plan_id) > 1
-  )
-  AND rs.count_executions > 0
-ORDER BY q.query_id, rs.avg_duration DESC
+FROM candidates AS c
+JOIN sys.query_store_query AS q ON q.query_id = c.query_id
+JOIN plan_stats AS rs ON rs.query_id = c.query_id
+ORDER BY c.duration_gap DESC, q.query_id, rs.avg_duration DESC, rs.plan_id
 OPTION (MAXDOP 1);
 ```
 
 #### Typical Interpretations
 
-- **Fastest plan > 3× faster than slowest**: Confirmed parameter sniffing. The optimizer compiled a plan for one parameter value that is suboptimal for others.
-- **Plan marked `Is Forced = 1`**: A plan is already being forced. Verify it is the best plan — if forced plan is the slow one, unforce it.
-- **High Avg Logical Reads on one plan but not another**: Different plans use different access methods (scan vs seek). The high-read plan likely has a bad cardinality estimate.
-- **Large Avg Rowcount difference between plans**: Confirms data skew — different parameter values access very different data volumes.
-- **No rows returned**: No multi-plan queries found, or no executions in the lookback window. Parameter sniffing is unlikely to be the root cause.
+- **Slowest mean duration exceeds the fastest by 3×**: Report the observed difference and execution counts. Query Store aggregates do not identify the runtime parameter values. Compare parameters from representative executions, actual and estimated rows, and plan shape. Check for different waits, workload mix or an index change.
+- **Plan marked `Is Forced = 1`**: Compare the periods when the plan was used and the workload it served.
+- **Different reads or row counts**: Inspect access methods and estimate errors in the plans. Differences in input or data volume can change both measures.
+- **No rows returned**: No query met this multi-plan screen. A single reused plan can also perform differently for different inputs.
 
 #### What to Do
 
-- **Confirmed parameter sniffing (fastest > 3× slowest)**: Recommend remediation in this priority order (each command only after the user explicitly confirms it — see the confirmation gate at the top of this file):
-  1. **Force the best plan** (immediate and reversible; only if it passes the forcing check below):
+- **Parameter sensitivity supported by execution evidence**: Compare these options for the observed workload (each command only after the user explicitly confirms it — see the confirmation gate at the top of this file):
+  1. **Force a plan** only if representative parameter values perform acceptably with it and it passes the forcing check below. Different input ranges may benefit from different plans.
      ```sql
-     EXEC sp_query_store_force_plan @query_id = <Query ID>, @plan_id = <fastest_plan_id>;
+     EXEC sp_query_store_force_plan @query_id = <Query ID>, @plan_id = <validated_plan_id>;
      
 ```
   2. **Query Store Hints** (SQL Server 2022+ / Azure SQL DB):
@@ -372,12 +380,12 @@ OPTION (MAXDOP 1);
      
 ```
   4. **Plan guides** (when query text cannot be modified): Use `sp_create_plan_guide`
-- **Forced plan is the slow one**: Recommend unforcing it (run only after the user explicitly confirms; re-force with `sp_query_store_force_plan` to roll back):
+- **Forced plan performs poorly for representative inputs**: Consider unforcing it (run only after the user explicitly confirms; re-force with `sp_query_store_force_plan` to roll back):
   ```sql
   EXEC sp_query_store_unforce_plan @query_id = <Query ID>, @plan_id = <forced_plan_id>;
   
 ```
-- **All plans are slow**: Parameter sniffing is not the root cause — the query itself needs optimization. Run the `missing-index-analysis` skill and check for stale statistics (Step 6).
+- **All plans are slow**: Compare waits, indexing, estimates and statistics (Step 6). These averages alone cannot rule out parameter sensitivity.
 
 #### Before Recommending a Forced Plan: Can It Still Be Forced?
 
@@ -437,7 +445,7 @@ INNER JOIN sys.query_store_runtime_stats_interval rsi
     ON rs.runtime_stats_interval_id = rsi.runtime_stats_interval_id
 INNER JOIN sys.query_store_plan p ON rs.plan_id = p.plan_id
 INNER JOIN sys.query_store_query q ON p.query_id = q.query_id
-WHERE rsi.start_time >= DATEADD(DAY, -1, GETUTCDATE())
+WHERE rsi.end_time > DATEADD(DAY, -1, GETUTCDATE())
   AND q.is_internal_query = 0
 GROUP BY DATEPART(HOUR, rsi.start_time),
          CASE WHEN ((DATEPART(WEEKDAY, rsi.start_time) + @@DATEFIRST - 1) % 7) IN (0, 6) THEN 'Weekend' ELSE 'Weekday' END
@@ -471,8 +479,7 @@ OPTION (MAXDOP 1);
 
 ### Step 6: Statistics Staleness Check
 
-Execute this query to find tables with stale statistics that may cause the
-optimizer to generate bad plans — a silent and common root cause of intermittent plan changes:
+Use this query to find modified statistics for closer inspection. It shows the age, modification count and sample size for each result.
 
 > **Performance note**: On databases with thousands of tables and many statistics, this query
 > can take 30–120 seconds due to per-statistic function calls. The `TOP(N)` and filters help,
@@ -514,11 +521,9 @@ OPTION (MAXDOP 1);
 
 #### Typical Interpretations
 
-- **Modification % > 20%**: Statistics are stale. The optimizer is likely using outdated cardinality estimates, leading to bad plan choices. Update immediately with `UPDATE STATISTICS [schema].[table] WITH FULLSCAN`.
-- **Modification % > 50%**: Critically stale. Almost certainly causing bad plans. Immediate action required.
-- **Sample % < 30% on large tables**: Even if recently updated, low sample rates can produce poor estimates. Re-update with `FULLSCAN` or a higher sample rate.
-- **Last Updated > 7 days ago**: Consider enabling `AUTO_UPDATE_STATISTICS_ASYNC` to prevent auto-stats updates from blocking query compilation.
-- **No rows returned**: All statistics are reasonably current. Stale statistics are not a contributing factor.
+- The query lists modified statistics that exceed its 20% change or seven-day age filter. Use the plan to identify the statistic for the affected predicate. Compare its histogram and row estimates with observed data before recommending maintenance.
+- A recently loaded range can lie beyond the histogram even when this screen returns no rows. For a date or other increasing key, compare the last histogram step of the leading column with the affected values. Check the modification count, database compatibility level and auto-update settings to explain whether an automatic refresh was due. The `investigate-statistics-issues` skill covers these checks.
+- Choose a targeted statistics update or sampling change when the evidence supports it. A low sample percentage or an old timestamp alone gives insufficient evidence to recommend a full scan or a database-wide change. [SQL Server statistics guidance](https://learn.microsoft.com/en-us/sql/relational-databases/statistics/statistics#insert-operations-occur-on-ascending-or-descending-key-columns)
 
 ### Step 7: DMV Fallback (When Query Store Is Not Available)
 

@@ -4,7 +4,11 @@ Use this path **instead of** the server-DMV steps when the effective database us
 has `VIEW DATABASE PERFORMANCE STATE` (SQL Server 2022+) or `VIEW DATABASE STATE`
 (SQL Server 2016–2019) but no server-state permission. Managed Instance and
 Azure SQL use their database permissions regardless of the reported major version.
-All queries use only the connected database. Query Store records **completed captured queries**; it cannot measure
+On the server-DMV path, the state check and Step 4 below run as well, after the plan-cache
+Step 4: Query Store keeps the history the plan cache has lost. There, a Query Store that is off
+or fails ends only this part; continue with the server-DMV steps.
+All queries use only the connected database. Query Store records **captured queries**, including
+runs that ended in an error or were aborted; it cannot measure
 instance-wide CPU utilization, currently running requests, or uncaptured queries.
 The host connection and database-user permissions remain the authorization boundary.
 
@@ -32,29 +36,57 @@ decimal integer values (`TopN` 1–100; `HistoryLookbackHours` 1–8760).
 Reject nonnumeric or out-of-range caller values; never concatenate caller text into SQL.
 
 ```sql
+;WITH ByPlan AS (
+    SELECT
+          q.query_hash
+        , q.object_id
+        , q.query_id
+        , p.plan_id
+        , p.query_plan_hash
+        , SUM(rs.count_executions) AS executions
+        , SUM(CASE WHEN rs.execution_type <> 0 THEN rs.count_executions ELSE 0 END) AS failed_or_aborted
+        , SUM(rs.avg_cpu_time * rs.count_executions) AS cpu_us
+        , MAX(rs.max_cpu_time) AS max_cpu_us
+        , MAX(rs.last_execution_time) AS last_execution_time
+    FROM sys.query_store_runtime_stats AS rs
+    JOIN sys.query_store_plan AS p ON p.plan_id = rs.plan_id
+    JOIN sys.query_store_query AS q ON q.query_id = p.query_id
+    WHERE q.is_internal_query = 0
+      AND rs.last_execution_time >= DATEADD(HOUR, -{{HistoryLookbackHours}}, SYSDATETIMEOFFSET())
+    GROUP BY q.query_hash, q.object_id, q.query_id, p.plan_id, p.query_plan_hash
+)
+, Ranked AS (
+    SELECT *, ROW_NUMBER() OVER (PARTITION BY query_hash, object_id ORDER BY cpu_us DESC) AS cpu_rank
+    FROM ByPlan
+)
 SELECT TOP ({{TopN}})
-      q.query_id
-    , p.plan_id
-    , q.query_hash
-    , p.query_plan_hash
-    , OBJECT_NAME(q.object_id) AS object_name
-    , SUM(rs.count_executions) AS execution_count
-    , CAST(SUM(rs.avg_cpu_time * rs.count_executions) / 1000.0 AS decimal(20,2)) AS recorded_cpu_ms
-    , CAST(SUM(rs.avg_cpu_time * rs.count_executions)
-        / NULLIF(SUM(rs.count_executions), 0) / 1000.0 AS decimal(20,2)) AS cpu_per_exec_ms
-    , CAST(MAX(rs.max_cpu_time) / 1000.0 AS decimal(20,2)) AS max_cpu_ms
-    , MAX(rs.last_execution_time) AS last_execution_time
-FROM sys.query_store_runtime_stats AS rs
-JOIN sys.query_store_plan AS p ON p.plan_id = rs.plan_id
-JOIN sys.query_store_query AS q ON q.query_id = p.query_id
-WHERE rs.execution_type = 0
-  AND q.is_internal_query = 0
-  AND rs.last_execution_time >= DATEADD(HOUR, -{{HistoryLookbackHours}}, SYSDATETIMEOFFSET())
-GROUP BY q.query_id, p.plan_id, q.query_hash, p.query_plan_hash, q.object_id
+      query_hash
+    , OBJECT_NAME(object_id) AS object_name
+    , COUNT(DISTINCT query_id) AS statement_count
+    , MAX(CASE WHEN cpu_rank = 1 THEN query_id END) AS query_id
+    , MAX(CASE WHEN cpu_rank = 1 THEN plan_id END) AS plan_id
+    , MAX(CASE WHEN cpu_rank = 1 THEN query_plan_hash END) AS query_plan_hash
+    , SUM(executions) AS execution_count
+    , SUM(failed_or_aborted) AS failed_or_aborted_executions
+    , CAST(SUM(cpu_us) / 1000.0 AS decimal(20,2)) AS recorded_cpu_ms
+    , CAST(100.0 * SUM(cpu_us) / NULLIF(SUM(SUM(cpu_us)) OVER (), 0) AS decimal(5,1)) AS pct_of_recorded_cpu
+    , CAST(SUM(cpu_us) / NULLIF(SUM(executions), 0) / 1000.0 AS decimal(20,2)) AS cpu_per_exec_ms
+    , CAST(MAX(max_cpu_us) / 1000.0 AS decimal(20,2)) AS max_cpu_ms
+    , MAX(last_execution_time) AS last_execution_time
+FROM Ranked
+GROUP BY query_hash, object_id
 ORDER BY recorded_cpu_ms DESC
 OPTION (MAXDOP 1);
 ```
 
+Each row is one statement shape (`query_hash`) of one object (ad hoc statements have none).
+Statements that differ only in their literal values, such as ad hoc text sent with the values
+inline, are recorded as separate queries with one or a few executions each, and only their sum
+shows their cost: `statement_count` says how many were added up, `pct_of_recorded_cpu` what share
+of the CPU recorded in the window the shape holds. `query_id` and `plan_id` are the shape's
+costliest statement and plan, for Step 7. Runs that ended in an error or were aborted (for
+example by a client timeout) are counted in `failed_or_aborted_executions`, and the CPU they used
+is in `recorded_cpu_ms`.
 `avg_cpu_time` is in **microseconds**; `recorded_cpu_ms` is the sum of
 interval-average CPU multiplied by execution count, converted to milliseconds.
 This filters by *last execution* in the lookback, but each selected runtime
@@ -68,8 +100,8 @@ CPU pressure is absent.
 
 ## Step 7: Inspect Captured Offenders (conditional)
 
-If Step 4 returns one or more CPU-consuming plans, select at most `{{TopN}}`
-distinct top `(query_id, plan_id)` pairs to inspect. Substitute **only positive
+If Step 4 returns one or more CPU-consuming shapes, select at most `{{TopN}}`
+of the top rows and inspect each through its `(query_id, plan_id)` pair. Substitute **only positive
 integer identifiers returned by Step 4**, never caller text or arbitrary input.
 Run this query once per selected pair via the SQL query tool:
 

@@ -1,4 +1,6 @@
 # Partitioned Tables Analysis — SQL Queries
+
+For XML queries with ODBC `sqlcmd`, use `sqlcmd -I` to enable `QUOTED_IDENTIFIER`.
 Run all queries with the SQL query tool. Replace {{parameter}} placeholders with values from the skill parameters.
 
 ### Step 1: Detect Platform and Capabilities
@@ -6,7 +8,7 @@ Run all queries with the SQL query tool. Replace {{parameter}} placeholders with
 > Run with the SQL query tool. Determines the SQL Server engine edition and version to route
 subsequent queries to platform-appropriate DMVs.
 
-> | EngineEdition | Platform | Supported | Notes |
+| EngineEdition | Platform | Supported | Notes |
 |---|---|---|---|
 | 1 | Personal / Desktop Engine | Yes | Legacy; not available in SQL Server 2005+ |
 | 2 | Standard | Yes | Standard, Developer, Web, BI editions |
@@ -73,7 +75,7 @@ SELECT
             WHEN 1 THEN 'RIGHT'
             ELSE 'LEFT'
         END                               AS BoundaryType,
-        SUM(CAST(p.[rows] AS BIGINT))     AS TotalRows,
+        SUM(CASE WHEN a.type = 1 THEN CAST(p.[rows] AS BIGINT) ELSE 0 END) AS TotalRows,  -- once per partition (IN_ROW_DATA unit)
         SUM(CAST(a.total_pages AS BIGINT)) * 8 / 1024  AS TotalSizeMB
     FROM sys.tables t
     INNER JOIN sys.indexes i
@@ -92,8 +94,8 @@ ranges AS
 (
     SELECT
         pf.name AS PartitionFunction,
-        MIN(CAST(prv.value AS NVARCHAR(100))) AS MinBoundary,
-        MAX(CAST(prv.value AS NVARCHAR(100))) AS MaxBoundary
+        CONVERT(NVARCHAR(100), MIN(prv.value), 121) AS MinBoundary,
+        CONVERT(NVARCHAR(100), MAX(prv.value), 121) AS MaxBoundary
     FROM sys.partition_functions pf
     INNER JOIN sys.partition_range_values prv
         ON pf.function_id = prv.function_id
@@ -463,7 +465,16 @@ SELECT
              IN ('int','bigint','smallint','tinyint')
         THEN CAST(CAST(prv.value AS BIGINT) AS BIGINT)
         ELSE NULL
-    END                                                 AS BoundaryAsBigint
+    END                                                 AS BoundaryAsBigint,
+
+    -- Next value the column can hold after the boundary (NULL for date and non-date types)
+    CASE SQL_VARIANT_PROPERTY(prv.value, 'BaseType')
+        WHEN 'datetime'       THEN CAST(DATEADD(MILLISECOND, 3, CAST(prv.value AS DATETIME)) AS DATETIME2)
+        WHEN 'smalldatetime'  THEN CAST(DATEADD(MINUTE, 1, CAST(prv.value AS SMALLDATETIME)) AS DATETIME2)
+        WHEN 'datetime2'      THEN DATEADD(NANOSECOND, POWER(10, 9 - CAST(SQL_VARIANT_PROPERTY(prv.value, 'Scale') AS INT)), CAST(prv.value AS DATETIME2))
+        WHEN 'datetimeoffset' THEN DATEADD(NANOSECOND, POWER(10, 9 - CAST(SQL_VARIANT_PROPERTY(prv.value, 'Scale') AS INT)), CAST(prv.value AS DATETIME2))
+        ELSE NULL
+    END                                                 AS NextValueAfterBoundary
 
 INTO #Boundaries
 FROM sys.partition_range_values prv
@@ -479,6 +490,7 @@ SELECT
     b.BoundaryValueStr,
     b.BoundaryAsDatetime2,
     b.BoundaryAsBigint,
+    b.NextValueAfterBoundary,
 
     LAG(b.BoundaryAsDatetime2)  OVER (ORDER BY b.boundary_id) AS PrevBoundaryDt,
     LEAD(b.BoundaryAsDatetime2) OVER (ORDER BY b.boundary_id) AS NextBoundaryDt,
@@ -534,13 +546,17 @@ SELECT
                  + CONVERT(NVARCHAR(30), bn.BoundaryAsDatetime2, 121) + ']'
 
         --------------------------------------------------
-        -- C. Date off-by-1: LEFT boundary at 23:59:59
+        -- C. Date off-by-1: LEFT boundary not the last moment of a day
+        --    at the column's precision, or a first-of-month date
         --------------------------------------------------
         WHEN pm.ColumnDataType IN ('date','datetime','datetime2','smalldatetime','datetimeoffset')
              AND pm.IsRightBound = 0
-             AND bn.BoundaryAsDatetime2 IS NOT NULL
-             AND CAST(bn.BoundaryAsDatetime2 AS TIME) >= '23:59:59'
-            THEN 'POSSIBLE OFF-BY-1: LEFT boundary at 23:59:59 — may miss sub-second rows'
+             AND (CAST(bn.NextValueAfterBoundary AS TIME) <> '00:00:00'
+                  OR (pm.ColumnDataType = 'date'
+                      AND DATEPART(DAY, bn.BoundaryAsDatetime2) = 1
+                      AND DATEPART(DAY, ISNULL(bn.PrevBoundaryDt, bn.NextBoundaryDt)) = 1))
+            THEN 'POSSIBLE OFF-BY-1: LEFT boundary [' + bn.BoundaryValueStr
+                 + '] is not the last value the column can hold before the next period'
 
         --------------------------------------------------
         -- D. Duplicate boundary value
@@ -561,7 +577,9 @@ SELECT
                  -- Tolerate month-aligned boundaries (28-31 day gaps are normal for monthly partitions)
                  DATEDIFF(MONTH, bn.PrevBoundaryDt, bn.BoundaryAsDatetime2) = 
                  DATEDIFF(MONTH, bn.BoundaryAsDatetime2, bn.NextBoundaryDt)
-                 AND DATEPART(DAY, bn.PrevBoundaryDt) = DATEPART(DAY, bn.BoundaryAsDatetime2)
+                 AND (DATEPART(DAY, bn.PrevBoundaryDt) = DATEPART(DAY, bn.BoundaryAsDatetime2)
+                      OR (CAST(bn.PrevBoundaryDt AS DATE) = EOMONTH(bn.PrevBoundaryDt)
+                          AND CAST(bn.BoundaryAsDatetime2 AS DATE) = EOMONTH(bn.BoundaryAsDatetime2)))
              )
             THEN 'INCONSISTENT INTERVAL: prev gap = ' 
                  + CAST(DATEDIFF(DAY, bn.PrevBoundaryDt, bn.BoundaryAsDatetime2) AS VARCHAR(10)) 
@@ -598,9 +616,11 @@ SELECT
             THEN 'Recreate boundary at midnight (e.g. 2024-01-01 00:00:00) to avoid off-by-one data placement'
         WHEN pm.ColumnDataType IN ('date','datetime','datetime2','smalldatetime','datetimeoffset')
              AND pm.IsRightBound = 0
-             AND bn.BoundaryAsDatetime2 IS NOT NULL
-             AND CAST(bn.BoundaryAsDatetime2 AS TIME) >= '23:59:59'
-            THEN 'Adjust LEFT boundary to use clean date value (avoid 23:59:59 pattern)'
+             AND (CAST(bn.NextValueAfterBoundary AS TIME) <> '00:00:00'
+                  OR (pm.ColumnDataType = 'date'
+                      AND DATEPART(DAY, bn.BoundaryAsDatetime2) = 1
+                      AND DATEPART(DAY, ISNULL(bn.PrevBoundaryDt, bn.NextBoundaryDt)) = 1))
+            THEN 'Recreate LEFT boundary at the last value the column holds in the period (e.g. 2024-01-31 23:59:59.997 for datetime, 2024-01-31 for date), or use RANGE RIGHT at midnight'
         WHEN bn.BoundaryValueStr = LAG(bn.BoundaryValueStr) 
                                        OVER (ORDER BY bn.boundary_id)
             THEN 'Remove duplicate boundary — MERGE one of the zero-width partitions'
@@ -612,7 +632,9 @@ SELECT
              AND NOT (
                  DATEDIFF(MONTH, bn.PrevBoundaryDt, bn.BoundaryAsDatetime2) = 
                  DATEDIFF(MONTH, bn.BoundaryAsDatetime2, bn.NextBoundaryDt)
-                 AND DATEPART(DAY, bn.PrevBoundaryDt) = DATEPART(DAY, bn.BoundaryAsDatetime2)
+                 AND (DATEPART(DAY, bn.PrevBoundaryDt) = DATEPART(DAY, bn.BoundaryAsDatetime2)
+                      OR (CAST(bn.PrevBoundaryDt AS DATE) = EOMONTH(bn.PrevBoundaryDt)
+                          AND CAST(bn.BoundaryAsDatetime2 AS DATE) = EOMONTH(bn.BoundaryAsDatetime2)))
              )
             THEN 'Investigate inconsistent interval — may cause uneven data distribution'
         WHEN pm.ColumnDataType IN ('int','bigint','smallint','tinyint')
@@ -644,7 +666,7 @@ DROP TABLE IF EXISTS #BoundaryWithNeighbors;
 **What to do:**
 | Finding | Recommendation |
 |---------|----------------|
-| Missing future boundaries | Add partition boundaries for upcoming periods to prevent insert failures |
+| Missing future boundaries | Add partition boundaries for upcoming periods; rows past the last boundary are not refused, they all go to the last partition |
 | Uneven boundary intervals | Review partition function — inconsistent intervals cause uneven data distribution |
 | Last boundary in the past | Urgent: add future boundaries before the next period's data arrives |
 
@@ -709,6 +731,8 @@ DECLARE @SecondLastDt      DATETIME2;
 DECLARE @IntervalDays      INT;
 DECLARE @IsMonthlyInterval BIT = 0;
 DECLARE @IntervalMonths    INT = 1;
+DECLARE @IsMonthEnd        BIT = 0;
+DECLARE @TimeSuffix        NVARCHAR(40) = N'';
 
 IF @ColumnDataType NOT IN ('date','datetime','datetime2','smalldatetime','datetimeoffset')
 BEGIN
@@ -719,13 +743,17 @@ END
 (
     SELECT 
         CAST(CAST(prv.value AS DATETIME2) AS DATETIME2) AS BoundaryDt,
+        CONVERT(NVARCHAR(50), prv.value, 121) AS BoundaryStr,
         ROW_NUMBER() OVER (ORDER BY prv.boundary_id DESC) AS rn
     FROM sys.partition_range_values prv
     WHERE prv.function_id = @FunctionId
 )
 SELECT 
     @LastBoundaryDt  = MAX(CASE WHEN rn = 1 THEN BoundaryDt END),
-    @SecondLastDt    = MAX(CASE WHEN rn = 2 THEN BoundaryDt END)
+    @SecondLastDt    = MAX(CASE WHEN rn = 2 THEN BoundaryDt END),
+    -- Time of day of the last boundary, kept on the generated ones (e.g. a LEFT boundary at 23:59:59)
+    @TimeSuffix      = ISNULL(MAX(CASE WHEN rn = 1 AND CAST(BoundaryDt AS TIME) <> '00:00:00'
+                                       THEN SUBSTRING(BoundaryStr, 11, 40) END), N'')
 FROM RankedBoundaries
 WHERE rn <= 2
 OPTION (MAXDOP 1);
@@ -739,13 +767,18 @@ END
 SET @IntervalDays = DATEDIFF(DAY, @SecondLastDt, @LastBoundaryDt);
 
 -- Detect monthly intervals: both boundaries land on the same day-of-month
--- and the month gap is consistent (avoids drift from 28-31 day arithmetic)
+-- or both on a month's last day, and the month gap is consistent
+-- (avoids drift from 28-31 day arithmetic)
 IF @SecondLastDt IS NOT NULL
-   AND DATEPART(DAY, @SecondLastDt) = DATEPART(DAY, @LastBoundaryDt)
+   AND (DATEPART(DAY, @SecondLastDt) = DATEPART(DAY, @LastBoundaryDt)
+        OR (CAST(@SecondLastDt AS DATE) = EOMONTH(@SecondLastDt)
+            AND CAST(@LastBoundaryDt AS DATE) = EOMONTH(@LastBoundaryDt)))
    AND DATEDIFF(MONTH, @SecondLastDt, @LastBoundaryDt) >= 1
 BEGIN
     SET @IsMonthlyInterval = 1;
     SET @IntervalMonths = DATEDIFF(MONTH, @SecondLastDt, @LastBoundaryDt);
+    SET @IsMonthEnd = CASE WHEN CAST(@SecondLastDt AS DATE) = EOMONTH(@SecondLastDt)
+                            AND CAST(@LastBoundaryDt AS DATE) = EOMONTH(@LastBoundaryDt) THEN 1 ELSE 0 END;
 END
 
 IF @IntervalDays IS NULL OR @IntervalDays <= 0
@@ -787,6 +820,8 @@ WHERE p.object_id = @ObjectId
 -- 6. Generate boundaries (set-based, no WHILE loop)
 ----------------------------------------------------------------------
 DECLARE @StartDate DATE = CASE 
+    WHEN @IsMonthEnd = 1
+    THEN EOMONTH(@LastBoundaryDt, @IntervalMonths)
     WHEN @IsMonthlyInterval = 1 
     THEN DATEADD(MONTH, @IntervalMonths, CAST(@LastBoundaryDt AS DATE))
     ELSE DATEADD(DAY, @IntervalDays, CAST(@LastBoundaryDt AS DATE))
@@ -801,6 +836,8 @@ END;
     SELECT 
         SeqNum + 1,
         CASE 
+            WHEN @IsMonthEnd = 1
+            THEN EOMONTH(BoundaryDate, @IntervalMonths)
             WHEN @IsMonthlyInterval = 1 
             THEN DATEADD(MONTH, @IntervalMonths, BoundaryDate)
             ELSE DATEADD(DAY, @IntervalDays, BoundaryDate)
@@ -812,7 +849,7 @@ END;
 SELECT 
     SeqNum,
     BoundaryDate,
-    CONVERT(VARCHAR(30), BoundaryDate, 121) AS BoundaryStr
+    CONVERT(VARCHAR(30), BoundaryDate, 121) + @TimeSuffix AS BoundaryStr
 INTO #NewBoundaries
 FROM DateSequence
 WHERE BoundaryDate <= @EndDate
@@ -1227,7 +1264,7 @@ LEFT JOIN (
 ) ov 
     ON ov.KeyColumns = mr.ProposedKeyColumns
     OR (mr.EqualityColumns IS NOT NULL 
-        AND ov.KeyColumns LIKE mr.EqualityColumns + '%')
+        AND LEFT(ov.KeyColumns, LEN(mr.EqualityColumns)) = mr.EqualityColumns)
         OPTION (MAXDOP 1);
 
 ----------------------------------------------------------------------
@@ -1256,6 +1293,8 @@ DECLARE @NonAlignedIndexes  INT;
 DECLARE @WithPartCol        INT;
 DECLARE @WithoutPartCol     INT;
 DECLARE @DisabledIndexes    INT;
+DECLARE @NonAlignedEnabled  INT;
+DECLARE @ReferencingFKs     INT;
 
 SELECT 
     @TotalIndexes      = COUNT(*),
@@ -1263,8 +1302,16 @@ SELECT
     @NonAlignedIndexes = SUM(CASE WHEN IsAligned = 0 THEN 1 ELSE 0 END),
     @WithPartCol       = SUM(CASE WHEN ContainsPartitionCol = 1 THEN 1 ELSE 0 END),
     @WithoutPartCol    = SUM(CASE WHEN ContainsPartitionCol = 0 THEN 1 ELSE 0 END),
-    @DisabledIndexes   = SUM(CASE WHEN IsDisabled = 1 THEN 1 ELSE 0 END)
+    @DisabledIndexes   = SUM(CASE WHEN IsDisabled = 1 THEN 1 ELSE 0 END),
+    @NonAlignedEnabled = SUM(CASE WHEN IsAligned = 0 AND IsDisabled = 0 THEN 1 ELSE 0 END)
 FROM #ExistingIndexes
+OPTION (MAXDOP 1);
+
+-- Enabled foreign keys that reference this table (they refuse a switch out)
+SELECT @ReferencingFKs = COUNT(*)
+FROM sys.foreign_keys
+WHERE referenced_object_id = @ObjectId
+  AND is_disabled = 0
 OPTION (MAXDOP 1);
 
 ----------------------------------------------------------------------
@@ -1335,10 +1382,12 @@ BEGIN
 
         -- Alignment Status
         CASE 
+            WHEN ei.IsAligned = 0 AND ei.IsDisabled = 1
+                THEN 'REVIEW — Not aligned but disabled: does not block SWITCH until rebuilt.'
             WHEN ei.IsAligned = 0 AND ei.ContainsPartitionCol = 0
                 THEN 'CRITICAL — Not aligned AND missing partition col. Blocks SWITCH.'
             WHEN ei.IsAligned = 0 AND ei.ContainsPartitionCol = 1
-                THEN 'WARNING — Contains partition col but NOT on partition scheme.'
+                THEN 'WARNING — Contains partition col but NOT on partition scheme. Blocks SWITCH.'
             WHEN ei.IsAligned = 1 AND ei.ContainsPartitionCol = 0
                 THEN 'REVIEW — Aligned but partition col not in key/include.'
             ELSE 'OK — Aligned with partition column.'
@@ -1354,7 +1403,7 @@ BEGIN
             WHEN ei.IsAligned = 1 AND ei.ContainsPartitionCol = 0
                 THEN 'PARTIAL — Aligned but partition col not in index'
             WHEN ei.IsAligned = 0
-                THEN 'NONE — Non-aligned. Full index scan always.'
+                THEN 'NONE — Non-aligned. No partition elimination on this index.'
             ELSE 'UNKNOWN'
         END                                 AS EliminationCapability,
 
@@ -1404,10 +1453,13 @@ BEGIN
         END                                 AS AlignmentScorePct,
 
         CASE 
-            WHEN @NonAlignedIndexes = 0 
-                THEN 'YES — All indexes aligned. SWITCH supported.'
-            ELSE 'NO — ' + CAST(@NonAlignedIndexes AS VARCHAR(10)) 
-                 + ' non-aligned index(es) BLOCK partition SWITCH.'
+            WHEN @NonAlignedEnabled > 0 
+                THEN 'NO — ' + CAST(@NonAlignedEnabled AS VARCHAR(10)) 
+                     + ' enabled non-aligned index(es) BLOCK partition SWITCH.'
+            WHEN @ReferencingFKs > 0 
+                THEN 'NO (switch out) — ' + CAST(@ReferencingFKs AS VARCHAR(10)) 
+                     + ' enabled foreign key(s) reference this table. SWITCH into it is not blocked by them.'
+            ELSE 'YES — No enabled non-aligned index and no enabled referencing foreign key. The other table must still match.'
         END                                 AS SwitchReady,
 
         CASE 
@@ -1444,8 +1496,8 @@ DROP TABLE IF EXISTS #MissingFinal;
 **What to do:**
 | Finding | Recommendation |
 |---------|----------------|
-| Misaligned index detected | Index is not aligned with partition scheme — may prevent partition switching |
-| Missing partition column in index | Add partition column to enable partition elimination for this index |
+| Misaligned index detected | Index is not aligned with partition scheme — blocks partition switching while it is enabled (a disabled one does not) |
+| Missing partition column in index | Only a non-aligned index can miss it (an aligned index always holds the partition column). Adding the column does not partition the index; recreate it on the partition scheme for partition elimination |
 | Missing index recommendation | Create the suggested index aligned with the partition scheme |
 
 ### Step 10: Live Partition Elimination Check
@@ -1474,8 +1526,7 @@ SELECT TOP (50)
                 OR qp.query_plan.exist('//@Partitioned[.="true"]') = 1) THEN 1 ELSE 0 END AS HasPartitionedOperator,
 
     CASE WHEN qp.query_plan IS NOT NULL
-              AND (qp.query_plan.exist('//*[local-name()="SeekPredicateNew"]//*[local-name()="PartitionID"]') = 1
-                OR qp.query_plan.exist('//*[local-name()="SeekKeys"]//*[local-name()="PartitionID"]') = 1)
+              AND qp.query_plan.exist('//*[local-name()="SeekKeys"]/*[*[local-name()="RangeColumns"]/*[local-name()="ColumnReference"][substring(@Column,1,5)="PtnId"]]') = 1
          THEN 1 ELSE 0 END AS HasPartitionIdSeek,
 
     CASE
@@ -1486,12 +1537,16 @@ SELECT TOP (50)
             THEN 'No partition operators — query may not target partitioned tables or partition elimination is not occurring'
         WHEN (qp.query_plan.exist('//@Partitioned[.="1"]') = 1
               OR qp.query_plan.exist('//@Partitioned[.="true"]') = 1)
-             AND qp.query_plan.exist('//*[local-name()="SeekPredicateNew"]//*[local-name()="PartitionID"]') = 0
-             AND qp.query_plan.exist('//*[local-name()="SeekKeys"]//*[local-name()="PartitionID"]') = 0
+             AND qp.query_plan.exist('//*[local-name()="SeekKeys"]/*[*[local-name()="RangeColumns"]/*[local-name()="ColumnReference"][substring(@Column,1,5)="PtnId"]]') = 0
             THEN 'Partitioned scan WITHOUT elimination — add partition column to WHERE clause to enable elimination'
-        WHEN qp.query_plan.exist('//*[local-name()="SeekPredicateNew"]//*[local-name()="PartitionID"]') = 1
-              OR qp.query_plan.exist('//*[local-name()="SeekKeys"]//*[local-name()="PartitionID"]') = 1
+        WHEN qp.query_plan.exist('//*[local-name()="SeekKeys"]/*[*[local-name()="RangeColumns"]/*[local-name()="ColumnReference"][substring(@Column,1,5)="PtnId"]]//*[local-name()="ScalarOperator"][contains(@ScalarString,"RangePartitionNew")]') = 1
             THEN 'Partition elimination active — query is efficiently targeting specific partitions'
+        WHEN qp.query_plan.exist('//*[local-name()="SeekKeys"]/*[*[local-name()="RangeColumns"]/*[local-name()="ColumnReference"][substring(@Column,1,5)="PtnId"]]') = 1
+            THEN 'Seek on constant partition ids '
+                 + ISNULL(qp.query_plan.value('(//*[local-name()="SeekKeys"]/*[*[local-name()="RangeColumns"]/*[local-name()="ColumnReference"][substring(@Column,1,5)="PtnId"]]/*[local-name()="RangeExpressions"]/*[1]//*[local-name()="Const"]/@ConstValue)[1]', 'NVARCHAR(20)'), '?')
+                 + ' to '
+                 + ISNULL(qp.query_plan.value('(//*[local-name()="SeekKeys"]/*[*[local-name()="RangeColumns"]/*[local-name()="ColumnReference"][substring(@Column,1,5)="PtnId"]]/*[local-name()="RangeExpressions"]/*[1]//*[local-name()="Const"]/@ConstValue)[last()]', 'NVARCHAR(20)'), '?')
+                 + ' — elimination only if fewer than the table''s partitions (Step 4); all of them means none'
         ELSE 'Review plan manually'
     END AS Recommendation
     , r.query_plan_hash

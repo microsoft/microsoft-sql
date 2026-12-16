@@ -104,8 +104,9 @@ Load and execute the Step 5 query from `references/queries.md`. Review `avg_frag
 Escalate partitions marked `REBUILD`, `REORGANIZE`, or `DISABLED INDEX`; ignore tiny partitions below `MinPageCount`.
 
 ### Step 6: Partition Boundary Health Diagnostic
-Load and execute the Step 6 query from `references/queries.md`. Look for missing future boundaries, uneven intervals, duplicate/off-by-one patterns, and a last boundary already in the past.
-These are the main signals that the sliding-window design is drifting or about to fail on incoming data.
+Load and execute the Step 6 query from `references/queries.md`. Look for uneven intervals and duplicate/off-by-one patterns in `Issue`, and compare the last `BoundaryValue` with the current date for missing future boundaries or a last boundary already in the past (the query does not flag those; Step 7 does).
+These are the main signals that the sliding-window design is drifting. Rows past the last boundary are not refused; they all go to the last partition.
+The current date is not where a table's rows end: a table can hold rows dated after today (forecasts, schedules, bookings). To see whether the newest month of rows has a partition of its own, read the newest value of the partitioning column (`SELECT MAX(<column>) FROM <table>`), the partition it goes to (`$PARTITION.<function>(<that value>)`), and the oldest value in that partition (`SELECT MIN(<column>) FROM <table> WHERE $PARTITION.<function>(<column>) = <that partition>`). When the two fall in different months, the newest month shares its partition with earlier ones.
 
 ### Step 7: Generate Missing Partition Fix Script
 Load and execute the Step 7 query from `references/queries.md` only after confirming boundary gaps. The key outputs are `GeneratedScript`, `BoundariesGenerated`, and `NewTotalPartitions`.
@@ -117,11 +118,11 @@ Load and execute the Step 8 query from `references/queries.md`. Focus on `HeatSt
 
 ### Step 9: Missing Index with Partition Alignment Analysis
 Load and execute the Step 9 query from `references/queries.md`. Look for missing index recommendations, non-aligned indexes, and indexes that omit the partition column.
-Misalignment or missing partition-column coverage can block partition switching and reduce partition elimination.
+An enabled non-aligned index blocks partition switching and gets no partition elimination; a disabled one blocks nothing until it is rebuilt. An aligned index always holds the partition column, whether its definition names it or not, so naming it changes neither. A table that an enabled foreign key references cannot switch a partition out. Each index of a switch target needs an identical index on the source; a target's nonclustered index need not name the partition column when the target's clustered key holds it (on a heap, include it).
 
 ### Step 10: Live Partition Elimination Check
 Load and execute the Step 10 query from `references/queries.md`. The key signals are `HasPartitionedOperator`, `HasPartitionIdSeek`, and `Recommendation`.
-Flag active queries that scan partitioned objects without `PartitionID` seeks; that usually means partition elimination is not happening.
+Flag active queries that scan partitioned objects without a seek on the partition id (`PtnId...` in the plan's seek keys), or whose partition-id seek covers every partition; either means partition elimination is not happening.
 
 ### Step 11: Storage Details Per Partition
 Load and execute the Step 11 query from `references/queries.md`. Review `ReservedMB`, `UsedMB`, `CompressionType`, and `Recommendation` per partition.

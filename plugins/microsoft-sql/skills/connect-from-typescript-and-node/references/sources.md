@@ -1,0 +1,6 @@
+# Sources and diagnostics
+
+- [Microsoft Learn: Node.js driver for SQL Server](https://learn.microsoft.com/sql/connect/node-js/node-js-driver-for-sql-server) identifies Tedious and explains Microsoft's contribution and its community support model.
+- [Microsoft Learn: connect to Azure SQL with Node.js and mssql](https://learn.microsoft.com/azure/azure-sql/database/azure-sql-javascript-mssql-quickstart) shows passwordless local and Azure configurations. A deployed app should not inherit the tutorial's broad schema permissions just to run queries.
+- [node-mssql: connection pools](https://tediousjs.github.io/node-mssql/#connection-pools) documents the default driver, global versus explicitly owned pools, and pool error events. A separate pool for a different database or identity needs its own lifecycle.
+- [Microsoft Learn: sys.dm_exec_connections](https://learn.microsoft.com/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-connections-transact-sql) documents `encrypt_option` and tier-specific DMV permissions. If transport evidence is required, have an already authorized operator inspect the **application session**, not the operator's own connection. Do not grant the workload monitoring rights solely for a smoke test.

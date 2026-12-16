@@ -48,9 +48,11 @@ Parameters: TopN={{TopN}}, LogIoThreshold={{LogIoThreshold}}%,
 {{Flag total_vlf_count > 200 as ⚠.}}
 
 #### Long-Running Transactions
-| Session | Login | Txn Duration (sec) | Log MB Used | Transaction State | Query Hash |
-|---------|-------|--------------------|-------------|-------------------|------------|
-{{Flag txn_duration_sec > 300 as ⚠.}}
+| Session | Host | Login | Begin LSN | Txn Duration (sec) | Log MB Used | Transaction State | Query Hash |
+|---------|------|-------|-----------|--------------------|-------------|-------------------|------------|
+{{For ACTIVE_TRANSACTION, identify the earliest visible begin LSN and its owner.}}
+
+{{When recommending SQL Server log backups, report the observed recovery model, whether a current data backup is required and any gaps in visible backup history.}}
 
 ---
 

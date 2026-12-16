@@ -1,211 +1,72 @@
 ---
 name: connect-from-dotnet
-description: "Use when connecting a .NET app to Azure SQL Database with Microsoft.Data.SqlClient: packages, connection string, pooling, managed identity or Active Directory Default failing. For EF Core, use `ef-core-azure-sql`."
+description: "Connect a .NET app to Azure SQL Database with Microsoft.Data.SqlClient. Use for passwordless login, missing Entra providers, connection pooling, and parameterized ADO.NET queries. For EF Core, use ef-core-azure-sql."
 ---
 
 # Connect from .NET
 
-The driver is `Microsoft.Data.SqlClient`, encryption is on by default, pooling is automatic, and
-since version 7.0 Microsoft Entra authentication needs a **second package reference** that nothing
-in the connection string hints at.
+## Resolve the provider in the application
 
-Encryption doctrine, retry and pool sizing are the same in every language and live in
-`connect-to-azure-sql`. Entity Framework Core is `ef-core-azure-sql`.
+Use `Microsoft.Data.SqlClient` for new code. Restore the **startup project** and inspect the framework you run, not the whole solution. Substitute your project and target framework:
 
-## The packages
-
-```bash
-dotnet add package Microsoft.Data.SqlClient
+```shell
+dotnet restore Worker.csproj
+dotnet list Worker.csproj package --framework net10.0 --include-transitive
 ```
 
-`System.Data.SqlClient` is the older provider and receives no new features. A
-`using System.Data.SqlClient;` in a new file is a mistake worth fixing first.
+Read the resolved `Microsoft.Data.SqlClient` version. From 7.0, the driver's built-in `Active Directory ...` modes also require `Microsoft.Data.SqlClient.Extensions.Azure`. If absent, add the exact resolved driver version of the extension to that project and rebuild. SQL password authentication and an application supplying its own `AccessTokenCallback` or `AccessToken` do not need this extension just to connect.
 
-## Gotcha: Entra ID needs a second package from version 7.0
+On modern .NET, SqlClient 8.0 requires .NET 10 or later. A .NET 8 or 9 project can build successfully and still throw `PlatformNotSupportedException` at run time. Keep those apps on the latest supported 7.1 patch until retargeting. See the [driver lifecycle](https://learn.microsoft.com/sql/connect/ado-net/sqlclient-driver-support-lifecycle).
 
-7.0 moved the Entra dependencies out of the core package. Read the restored graph, do not guess:
+For example, for a .NET 10 worker using SqlClient 8.0.0 with a built-in Entra mode:
 
-```bash
-dotnet list package --include-transitive | grep -E '> (Azure\.Identity|Azure\.Core|Microsoft\.Identity\.Client) '
+```shell
+dotnet add Worker.csproj package Microsoft.Data.SqlClient.Extensions.Azure --version 8.0.0
 ```
 
-On the core package alone that prints nothing, so the driver registers no Entra provider, and you
-can see that without a server at all:
+`Azure.Identity` might already be present for an unrelated Azure SDK. Its presence or the number of transitive packages does **not** prove a SqlClient provider is registered. For a built-in Entra mode, check the actual registration inside the running app before opening a connection:
 
 ```csharp
+var mode = new SqlConnectionStringBuilder(connectionString).Authentication;
+if (SqlAuthenticationProvider.GetProvider(mode) is null)
+    throw new InvalidOperationException($"No SqlClient provider for {mode}.");
+```
+
+The login exchange needs that provider at `OpenAsync`, not at compile time. If it is missing, changing Entra modes or granting database roles won't fix it. Conversely, a local container without Entra configured can reject login before provider lookup; error 18456 alone does not diagnose a missing package.
+
+## Configure login
+
+Use deployment configuration for the server and database. For an Azure host with a system-assigned managed identity:
+
+```text
+Server=tcp:<server>.database.windows.net,1433;Database=<database>;Authentication=Active Directory Managed Identity;Encrypt=True;TrustServerCertificate=False;Connect Timeout=30;
+```
+
+For a user-assigned identity on current drivers, add `User Id=<identity-client-id>` (not its object ID). For local development, sign in with a supported developer tool and use `Active Directory Default`. Ensure the endpoint is reachable and the identity has a user in the intended database with only the permissions the app needs. Fix certificate trust or hostname errors rather than bypassing validation. Never log tokens, passwords or the full connection string.
+
+## Verify as the application
+
+Run this read-only operation with the application's connection string and independently expected database name. Bind values with a named parameter and matching SQL type; do not interpolate input into SQL.
+
+```csharp
+using System.Data;
 using Microsoft.Data.SqlClient;
-var provider = SqlAuthenticationProvider.GetProvider(SqlAuthenticationMethod.ActiveDirectoryDefault);
-Console.WriteLine(provider is null ? "NONE" : provider.GetType().FullName);
+
+static async Task<string> CheckAsync(string connectionString, string expectedDatabase,
+                                     CancellationToken ct)
+{
+    await using var db = new SqlConnection(connectionString);
+    await db.OpenAsync(ct);
+    using var cmd = db.CreateCommand();
+    cmd.CommandText = "SELECT DB_NAME(), USER_NAME() WHERE DB_NAME() = @expected;";
+    cmd.Parameters.Add("@expected", SqlDbType.NVarChar, 128).Value = expectedDatabase;
+    await using var row = await cmd.ExecuteReaderAsync(ct);
+    if (!await row.ReadAsync(ct))
+        throw new InvalidOperationException("Connected to an unexpected database.");
+    return $"{row.GetString(0)}: {row.GetString(1)}";
+}
 ```
 
-`NONE` means every `Active Directory *` mode has nothing to resolve to. Against a server that offers
-Microsoft Entra authentication the login then raises `ArgumentException`: `Cannot find an
-authentication provider for 'ActiveDirectoryDefault'`, naming the package to install. The fix is
-that package reference and no code change:
+Compare the returned database and effective database user to the deployment expectation. This needs no table or DMV permissions and does not attest to TLS settings. Dispose each reader, command and connection; pooling reuses the underlying connection. Keep the connection string stable and reuse one callback instance if supplying tokens.
 
-```bash
-dotnet add package Microsoft.Data.SqlClient.Extensions.Azure
-```
-
-Re-run both commands. The graph now lists `Azure.Identity`, `Azure.Core` and
-`Microsoft.Identity.Client`, and the provider prints
-`Microsoft.Data.SqlClient.ActiveDirectoryAuthenticationProvider`. The extension registers itself.
-SQL authentication, and applications that supply their own token through `AccessToken` or
-`AccessTokenCallback`, keep the lighter graph.
-
-**The local container does not raise that exception.** The provider is looked up during
-the login exchange, so the `ArgumentException` needs a server offering Microsoft Entra
-authentication. Against the Azure SQL Database container, which has no Entra configuration,
-`Authentication=Active Directory Default` fails earlier and differently, as `Msg 18456`,
-`Login failed for user ''`, naming neither a provider nor a package; that one is
-`connectivity-troubleshoot`. Decide the package from the graph and the mode, never from whether a
-local connection happened to succeed.
-
-## Encryption defaults, and the version that changed them
-
-`Encrypt` defaults to `True` from version 4.0 and defaulted to `False` in 3.x and earlier.
-`TrustServerCertificate` defaults to `False`, and under `Encrypt=Strict` it is ignored and treated
-as false. So encryption is on and the certificate is validated, and connecting forces a trust
-decision rather than deferring one. Code written against a 3.x default surfaces that as a
-connection error on upgrade rather than as an upgrade note. Reach for `connect-to-azure-sql` before
-changing either value; the answer is almost never `TrustServerCertificate=True`.
-
-## Pooling is automatic, and the connection string is the key
-
-Never cache a `SqlConnection`. Open one, use it, dispose it. The pool underneath does the reuse.
-
-```csharp
-await using var connection = new SqlConnection(connectionString);
-await connection.OpenAsync(cancellationToken);
-```
-
-Four things decide whether pooling actually helps, with every default below as
-`SqlConnectionStringBuilder` reports it on 7.0:
-
-- **The pool key is the whole connection string.** Two strings differing in any way, including a
-  per-tenant `Application Name` or a rearranged keyword, get two pools that both count against the
-  same server limits. Build the string once.
-- **`Connect Timeout` defaults to 15 seconds**, and Microsoft's guidance for Azure SQL Database is
-  30. Set it deliberately. `Pooling` is `True`, `Max Pool Size` 100 and `Min Pool Size` 0.
-- **`Connect Retry Count`, 1, and `Connect Retry Interval`, 10, are idle-connection resiliency
-  inside the driver.** It transparently reconnects a dropped idle connection; it does not replay a
-  failed query. From version 5 the effective default is raised for Azure SQL Database endpoints and
-  again for serverless ones, so read it from the documentation rather than from the builder.
-  Application-level retry is separate, and is `connect-to-azure-sql`. Keep both.
-- **`AccessTokenCallback` is part of the pool key.** A new lambda per `SqlConnection` creates a new
-  pool per connection. Reference one shared static callback.
-
-Sizing the pool, and why the limit that bites is workers rather than sessions, is
-`connect-to-azure-sql`.
-
-## Microsoft Entra ID
-
-Set `Authentication` in the connection string. `Active Directory Managed Identity` for an
-Azure-hosted workload, which is the production mode; `Active Directory Default` for development
-machines and CI, where the credential varies; `Active Directory Service Principal` for a registered
-app, client id in `User Id` and secret in `Password`. `Active Directory Password` is deprecated and
-obsolete in 7.0.
-
-System-assigned managed identity needs nothing beyond the mode. User-assigned supplies the identity
-in `User Id`, and **which identifier** depends on the driver version: the **client id** from 3.0
-onwards, the **object id** on 2.1. Everything current wants the client id, and the object id fails
-at token acquisition with an error pointing at the identity endpoint, not at the connection string.
-
-```csharp
-var connectionString =
-    "Server=tcp:<server>.database.windows.net,1433;" +
-    "Database=<database>;" +
-    "Authentication=Active Directory Managed Identity;" +
-    "User Id=<managed-identity-client-id>;" +   // omit this line for a system-assigned identity
-    "Encrypt=Mandatory;Connect Timeout=30;";
-```
-
-`Active Directory Default` walks a chain of credential providers on the first connection, failing
-ones first, so it costs latency a production workload has no reason to pay. Name the credential type
-directly outside development.
-
-The identity still needs a database principal before it can connect. Creating it is `entra-id-auth`;
-wiring the identity through the hosting resources and deployment is `deploy-app-to-azure`.
-
-## Check it worked
-
-Four checks. The first three need no database, so run them before blaming the network.
-
-**One: the dependency graph matches the authentication mode.** From the project directory:
-
-```bash
-dotnet list package --include-transitive | grep -cE '> (Azure\.Identity|Azure\.Core|Microsoft\.Identity\.Client) '
-```
-
-Expect `3` on a project that uses any `Active Directory *` mode, and `0` on one that does not.
-Without the extension package, all three are absent.
-
-**Two: the driver has a provider for the mode you set.** Run the `GetProvider` snippet above. Expect
-`Microsoft.Data.SqlClient.ActiveDirectoryAuthenticationProvider`; `NONE` means the extension package
-is missing. That answer is the same on a laptop as in production.
-
-**Three: nothing in the tree undoes the defaults.** Both expect no output:
-
-```bash
-grep -rn 'System\.Data\.SqlClient' --include='*.cs' .
-grep -rniE 'TrustServerCertificate *= *true' --include='*.cs' --include='*.json' --include='*.config' .
-```
-
-**Four: the connection you opened is the one you meant.** Ask the engine, over the application's own
-connection rather than from a query tool signed in as somebody else:
-
-```csharp
-await using var connection = new SqlConnection(connectionString);
-await connection.OpenAsync();
-await using var cmd = new SqlCommand(
-    "SELECT c.encrypt_option, SUSER_SNAME() AS login, USER_NAME() AS db_user, DB_NAME() AS db " +
-    "FROM sys.dm_exec_connections AS c WHERE c.session_id = @@SPID;", connection);
-await using var r = await cmd.ExecuteReaderAsync();
-if (await r.ReadAsync()) Console.WriteLine($"encrypt={r[0]} login={r[1]} user={r[2]} db={r[3]}");
-```
-
-One row, and each column settles a different question. `encrypt_option` is `TRUE` on an encrypted
-connection, so anything else means an `Encrypt=False` survived somewhere in the string. `login` is
-the identity the server believes it is talking to: for managed identity the Entra principal, and if
-it is the SQL login you meant to stop using, an old connection string is still in play. `db` catches
-the connection that opened happily against the wrong database.
-
-**Zero rows means a permission problem, not an unencrypted connection.** `sys.dm_exec_connections`
-needs `VIEW DATABASE STATE` on the database, or membership in the `##MS_ServerStateReader##` server
-role, and a least-privileged application user has neither by default. There is no unprivileged
-substitute: `CONNECTIONPROPERTY` carries `net_transport`, `protocol_type` and `auth_scheme`, not
-`encrypt_option`, and returns NULL for any other property name.
-
-## Do not
-
-- Do not assume a connection string alone enables Entra ID on 7.0 or later. It needs the extension
-  package, and `GetProvider` says in one line whether it is there.
-- Do not start new work on `System.Data.SqlClient`.
-- Do not set `TrustServerCertificate=True` to clear a certificate error. Read `connect-to-azure-sql`.
-- Do not cache or share a `SqlConnection` across requests, and do not vary the connection string per
-  request, per tenant or per call site without meaning a separate pool. Cache nothing; the pool is
-  the cache.
-- Do not use `Active Directory Password`, and do not pass a managed identity object id to a 3.0 or
-  later driver; it wants the client id.
-- Do not hard-code a password, token, server hostname or identity id.
-- Do not write retry loops here. Transient-fault handling is one policy for every language, in
-  `connect-to-azure-sql`.
-
-## References
-
-- Open `references/entra-modes-and-connection-keywords.md` when the mode you need is not one of the
-  three above, or before setting a keyword this body does not list: every `Authentication` value
-  with the driver version it arrived in, and the encryption and pooling defaults on 7.0.
-- [Entra authentication with
-  SqlClient](https://learn.microsoft.com/sql/connect/ado-net/sql/azure-active-directory-authentication):
-  every mode, the version it arrived in, and the 7.0 migration steps. Read before choosing a mode or
-  debugging a provider error.
-- [SqlConnection.ConnectionString](https://learn.microsoft.com/dotnet/api/microsoft.data.sqlclient.sqlconnection.connectionstring):
-  every keyword with its default. Read it rather than recalling a default.
-- [SQL Server connection pooling](https://learn.microsoft.com/sql/connect/ado-net/sql-server-connection-pooling):
-  how the pool key is formed. Read it when two code paths appear to fight over connections.
-- [sys.dm_exec_connections](https://learn.microsoft.com/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-connections-transact-sql):
-  the columns check four reads and the permission it needs. Read it when that query returns no row.
-- `connect-to-azure-sql`: encryption doctrine, retry, pool sizing, and the first-connect error on a
-  paused database. `ef-core-azure-sql`: the same database through an object-relational mapper, whose
-  connection string still comes from here.
+See [mode and keyword details](references/entra-modes-and-connection-keywords.md). For retry policy and pool sizing, use `connect-to-azure-sql`; for principal provisioning, use `entra-id-auth`.

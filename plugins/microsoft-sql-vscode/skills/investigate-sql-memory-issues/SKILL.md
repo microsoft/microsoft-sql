@@ -39,8 +39,8 @@ This skill orchestrates a layered investigation:
   (`mssql_list_database_connections`, `mssql_connect_database`, then `mssql_execute_query`); any
   other SQL tool the agent host provides for running T-SQL and reading result sets;
   [`sqlcmd`](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-utility) from a terminal. If the
-  SQL Tools MCP server is not connected or lists no connections, follow the the SQL tools of the Visual Studio Code MSSQL extension; this plugin does not ship the standalone SQL Tools MCP server
-  skill, which asks before installing or configuring anything. If no SQL tool can be made available,
+  SQL Tools MCP server is not connected or lists no connections, use the SQL tools in the VS Code MSSQL extension.
+  Ask before installing or configuring anything. If no SQL tool can be made available,
   give the user the T-SQL to run and ask for the results.
 - Least privilege: connect that tool with a diagnostic login that cannot write, for example one that
   holds only `VIEW SERVER PERFORMANCE STATE` (`VIEW SERVER STATE` before SQL Server 2022) or, on Azure
@@ -92,16 +92,22 @@ pressure is active. Steps 6 and 7 cover historical data and can be run at any ti
 ### Step 1: Confirm Memory Pressure
 Load Step 1 from `references/queries.md`. First run the **Step 1a** platform-detection query to
 get `engine_edition`. Then run **Step 1b** (Azure SQL DB / Fabric, editions 5/12) or **Step 1c** (MI / on-prem, edition 8 or other) —
-never both. If no rows returned (Azure) or no pressure signals (on-prem), skip Steps 2–4 and
-proceed to Steps 5–7 for historical analysis.
+never both. If no rows returned (Azure) or no pressure signals (on-prem), skip Step 4, but still
+run Steps 2–3 when the complaint is about particular queries (reports that hang, spills, a session
+or dashboard showing large grants): Step 1 measures the whole server, and a wasted grant or a spill
+needs no server-wide shortage. Then continue with Steps 5–7.
 
 ### Step 2: Resource Semaphore Health (Grant Pool Status)
 Load and execute the Step 2 query. Key signal: `waiter_count > 0` means queries are actively
 blocked waiting for memory grants — this is the most acute form of memory pressure.
 
 ### Step 3: Active and Waiting Memory Grant Consumers
-Load and execute the Step 3 query. Shows sessions holding or waiting for grants. Sessions with
-`grant_time IS NULL` are waiting. Look for over-granted sessions (using < 20% of grant).
+Load and execute the Step 3 query. Shows sessions holding or waiting for grants, with the host,
+database and object of each. Sessions with `grant_time IS NULL` are waiting for memory. A session
+that has its grant and is suspended on another `wait_type` (`LCK_M_*`, `PAGEIOLATCH_*`) is not
+short of memory: it is blocked on something else and keeps its grant while it waits, so report the
+blocker (`blocking_session_id`), not a memory shortage. Look for over-granted sessions (using < 20%
+of a grant of at least `MinGrantKB`).
 
 ### Step 4: Top Memory Clerks
 Load and execute the Step 4 query. Identifies which internal components consume the most memory.
@@ -114,11 +120,16 @@ On SQL Server on-prem, returns informational message — skip and rely on Steps 
 ### Step 6: Historical Top Memory Grant Consumers (Plan Cache)
 Load and execute the Step 6 query. Version-gated: full grant columns (`max_grant_kb`, `total_spills`,
 etc.) on SQL 2017+ / Azure SQL; fallback query on older versions. Identifies queries that
-historically request the largest memory grants.
+historically request the largest memory grants, and every statement that spilled to tempdb whatever
+the size of its grant: a spill comes from a grant that is too small (often the 1 MB minimum, when
+the optimizer expected one row), so `MinGrantKB` does not filter spills out.
 
 ### Step 7: Historical Top Memory Grant Consumers (Query Store)
 Load and execute the Step 7 queries (two versions: by query hash for pattern analysis, by
-query ID/plan ID for drill-down). Requires Query Store enabled — skip if not available.
+query ID/plan ID for drill-down). Requires Query Store and SQL Server 2017+ or Azure SQL. Skip both queries otherwise.
+Query Store is per database and survives restarts and plan cache eviction: use it to attribute
+grants to this database's procedures. Its memory columns hold the grant, not the memory used
+(see Gotchas); `avg_tempdb_mb` on a statement that has a grant may reflect a spill or temporary object writes. Confirm with Step 6 or an actual plan.
 
 ## Gotchas
 
@@ -126,7 +137,9 @@ query ID/plan ID for drill-down). Requires Query Store enabled — skip if not a
 - **Step 5 DMV:** `sys.dm_os_out_of_memory_events` exists only on Azure SQL / MI / Fabric — query has runtime guard.
 - **Step 6 columns:** `total_spills`, `max_grant_kb`, etc. are SQL 2017+ only — query uses `sp_executesql` with version gate.
 - **Buffer pool dominance:** `MEMORYCLERK_SQLBUFFERPOOL` being the largest clerk is **normal**. Only flag when paired with low available memory, high `PAGEIOLATCH_*` waits, or low PLE.
-- **Query Store memory units:** `avg_query_max_used_memory` is in 8KB pages — multiply by 8/1024 for MB.
+- **Query Store memory units and meaning:** `avg_query_max_used_memory` is in 8KB pages — multiply by 8/1024 for MB. Despite its name it is the memory **grant**, not what the query used; Query Store does not record use. Compare `max_used_grant_mb` in Step 6 or the live Step 3.
+- **A held grant is not a wait for memory:** a blocked request (`wait_type` `LCK_M_*`) keeps its grant and shows as suspended in Step 3. Only `grant_time IS NULL`, a `RESOURCE_SEMAPHORE` wait or `waiter_count > 0` mean a query waits for memory.
+- **Memory grant feedback and compatibility level:** on SQL Server, check for Enterprise features (`SERVERPROPERTY('EngineEdition') = 3`) before relying on feedback. Check database scoped settings too. On supported editions, at database compatibility level 140+ (batch mode) and 150+ (row mode) the engine corrects a repeated over- or under-grant on later executions, and at 150+ a table variable is compiled with its real row count instead of one row. For a grant problem that repeats on every run, check `compatibility_level` in `sys.databases` first: below those levels the correction is off, and test plan changes before considering a higher level. In Step 6, `max_grant_mb` keeps the first, uncorrected grant — compare `last_grant_mb`.
 
 ## Report
 

@@ -4,6 +4,7 @@
 import { access, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const errors = [];
@@ -63,6 +64,7 @@ const expectedSkills = {
     "deploy-dab-to-azure",
     "design-azure-sql-schema",
     "dev-container-templates",
+    "dotnet-sqlclient-upgrade",
     "ef-core-azure-sql",
     "embeddings-and-external-models",
     "entra-id-auth",
@@ -201,12 +203,12 @@ const expectedSkills = {
 
 const expectedPlugins = Object.keys(expectedSkills).sort();
 const expectedVersions = {
-  "microsoft-azuresqldb-container": "1.0.0",
-  "microsoft-sql": "1.0.0",
-  "microsoft-sql-admin": "1.0.0",
-  "microsoft-sql-fdh": "1.0.0",
-  "microsoft-sql-migration": "1.0.0",
-  "microsoft-sql-vscode": "1.0.0",
+  "microsoft-azuresqldb-container": "1.1.0",
+  "microsoft-sql": "1.1.0",
+  "microsoft-sql-admin": "1.1.0",
+  "microsoft-sql-fdh": "1.1.0",
+  "microsoft-sql-migration": "1.1.0",
+  "microsoft-sql-vscode": "1.1.0",
 };
 const marketplaceFiles = [
   ".agents/plugins/marketplace.json",
@@ -214,7 +216,7 @@ const marketplaceFiles = [
   ".cursor-plugin/marketplace.json",
   ".github/plugin/marketplace.json",
 ];
-const expectedMarketplaceVersion = "1.0.0";
+const expectedMarketplaceVersion = "1.1.0";
 const manifestFiles = [
   "plugin.json",
   ".claude-plugin/plugin.json",
@@ -362,129 +364,8 @@ async function exists(file) {
   }
 }
 
-async function validateCoordinatedKnowledgeBase(skillDirectory) {
-  const skillFile = path.join(skillDirectory, "SKILL.md");
-  const skillText = await readFile(skillFile, "utf8");
-  const coordinated = /Current coordinated knowledge-base line:\s*\*\*(v\d+\.\d+)\*\*/u.exec(skillText);
-  if (!coordinated) {
-    if (/If the versions disagree/iu.test(skillText)) {
-      fail(`${relative(skillFile)}: version-stop policy has no coordinated knowledge-base line`);
-    }
-    return;
-  }
-
-  const expected = coordinated[1];
-  const declarations = [];
-  const requireVersions = async (file, pattern, label) => {
-    let text;
-    try {
-      text = await readFile(file, "utf8");
-    } catch (error) {
-      fail(`${relative(file)}: cannot read coordinated knowledge-base declaration (${error.message})`);
-      return;
-    }
-    const match = pattern.exec(text);
-    if (!match) {
-      fail(`${relative(file)}: missing coordinated knowledge-base declaration (${label})`);
-      return;
-    }
-    for (const version of match.slice(1)) declarations.push({ file, label, version });
-  };
-
-  await requireVersions(
-    skillFile,
-    /input\/output schemas, and knowledge base (v\d+\.\d+)\./u,
-    "checked-against statement",
-  );
-  await requireVersions(
-    skillFile,
-    /Knowledge base (v\d+\.\d+) \(bundled[^\n]*rules (v\d+\.\d+)/u,
-    "startup announcement",
-  );
-  await requireVersions(
-    skillFile,
-    /"knowledgeBaseVersion": "(v\d+\.\d+)",[\s\S]*?"decisionRulesVersion": "(v\d+\.\d+)"/u,
-    "structured output example",
-  );
-  await requireVersions(
-    skillFile,
-    /> KB \*\*(v\d+\.\d+)\*\*/u,
-    "recommendation example",
-  );
-
-  const references = path.join(skillDirectory, "references");
-  await requireVersions(
-    path.join(references, "knowledge-base.md"),
-    /^> \*\*Version\.\*\* (v\d+\.\d+)/mu,
-    "knowledge-base header",
-  );
-  await requireVersions(
-    path.join(references, "knowledge-base.md"),
-    /^Current version: \*\*(v\d+\.\d+)\*\*/mu,
-    "knowledge-base current version",
-  );
-  await requireVersions(
-    path.join(references, "decision-rules.md"),
-    /^Source of truth:.*\*\*(v\d+\.\d+)\*\*/mu,
-    "decision-rules source",
-  );
-  await requireVersions(
-    path.join(references, "sample-recommendation.md"),
-    /> KB \*\*(v\d+\.\d+)\*\*[^\n]*rules \*\*(v\d+\.\d+)\*\*/u,
-    "sample recommendation",
-  );
-  await requireVersions(
-    path.join(references, "sample-recommendation.md"),
-    /"knowledgeBaseVersion": "(v\d+\.\d+)",[\s\S]*?"decisionRulesVersion": "(v\d+\.\d+)"/u,
-    "sample structured output",
-  );
-
-  for (const { file, label, version } of declarations) {
-    if (version !== expected) {
-      fail(`${relative(file)}: ${label} declares ${version}; coordinated version is ${expected}`);
-    }
-  }
-}
-
-async function validatePrerequisitePolicy(skillDirectory) {
-  const refs = path.join(skillDirectory, "references");
-  const skill = await readFile(path.join(skillDirectory, "SKILL.md"), "utf8");
-  const declared = /schema\/KB line `([^`]+)`\/`([^`]+)`/u.exec(skill);
-  if (!declared) {
-    fail(`${relative(skillDirectory)}: missing prerequisite schema/KB declaration`);
-    return;
-  }
-  const [, schemaVersion, knowledgeBaseVersion] = declared;
-  const check = (file, label, actual, expected) => {
-    if (actual !== expected) fail(`${relative(skillDirectory)}/${file}: ${label} is ${actual}; expected ${expected}`);
-  };
-  const catalog = await readJson(path.join(refs, "path-catalog.json"));
-  const questions = await readJson(path.join(refs, "questions.json"));
-  const input = await readJson(path.join(refs, "input.schema.json"));
-  const output = await readJson(path.join(refs, "output.schema.json"));
-  check("references/path-catalog.json", "schema version", catalog?.schemaVersion, schemaVersion);
-  check("references/path-catalog.json", "knowledge-base version", catalog?.knowledgeBaseVersion, knowledgeBaseVersion);
-  check("references/questions.json", "schema version", questions?.schemaVersion, schemaVersion);
-  check("references/input.schema.json", "schema version", input?.properties?.schemaVersion?.const, schemaVersion);
-  const metadata = output?.properties?.metadata?.properties;
-  check("references/output.schema.json", "schema version", metadata?.schemaVersion?.const, schemaVersion);
-  check("references/output.schema.json", "knowledge-base version", metadata?.prerequisiteKnowledgeBaseVersion?.const, knowledgeBaseVersion);
-  check("references/output.schema.json", "path catalog version", metadata?.pathCatalogVersion?.const, catalog?.schemaVersion);
-  for (const name of ["input-contract.md", "output-contract.md"]) {
-    const text = await readFile(path.join(refs, name), "utf8");
-    check(`references/${name}`, "schema version", /\*\*Schema version:\*\* `([^`]+)`/u.exec(text)?.[1], schemaVersion);
-    check(`references/${name}`, "knowledge-base version", /\*\*Prerequisite knowledge-base line:\*\* `([^`]+)`/u.exec(text)?.[1], knowledgeBaseVersion);
-  }
-  const kb = await readFile(path.join(refs, "knowledge-base.md"), "utf8");
-  check("references/knowledge-base.md", "knowledge-base version", /\*\*Version:\*\* (v\d+\.\d+)/u.exec(kb)?.[1], knowledgeBaseVersion);
-  const announcement = /Prerequisite knowledge base (v\d+\.\d+) \(bundled\) · schema ([\d.]+)/u.exec(skill);
-  check("SKILL.md", "startup knowledge-base version", announcement?.[1], knowledgeBaseVersion);
-  check("SKILL.md", "startup schema version", announcement?.[2], schemaVersion);
-  // Advisor versions and mappingsVersion describe separate policies; do not compare them to these lines.
-}
-
 async function validateCompanionMcp(directory, pluginName, readme) {
-  const configFiles = ["mcp.json", ".mcp.json", "mcp-installation.json"];
+  const configFiles = ["mcp.json", ".mcp.json", ".codex-plugin/mcp.json", "mcp-installation.json"];
   if (pluginName !== "microsoft-sql-admin") {
     for (const name of configFiles) {
       if (await exists(path.join(directory, name))) fail(`${pluginName}/${name}: unexpected companion server`);
@@ -493,12 +374,25 @@ async function validateCompanionMcp(directory, pluginName, readme) {
   }
   const portable = await readJson(path.join(directory, "mcp.json"));
   const legacy = await readJson(path.join(directory, ".mcp.json"));
+  const claude = await readJson(path.join(directory, ".claude-plugin", "plugin.json"));
+  if (claude?.mcpServers !== "./mcp.json") {
+    fail(`${pluginName}: Claude Code must inherit CONNECTION_STRING through mcp.json`);
+  }
+  const codex = await readJson(path.join(directory, ".codex-plugin", "mcp.json"));
+  const manifest = await readJson(path.join(directory, ".codex-plugin", "plugin.json"));
   const installation = await readJson(path.join(directory, "mcp-installation.json"));
   equalList(`${pluginName} MCP roles`, Object.keys(portable?.mcpServers ?? {}), ["sql-tools"]);
-  if (JSON.stringify(portable?.mcpServers) !== JSON.stringify(legacy?.mcpServers)) {
-    fail(`${pluginName}: MCP client configurations disagree`);
-  }
   const entry = portable?.mcpServers?.["sql-tools"];
+  // Host-specific forwarding must never embed a connection string or change the server command.
+  const expanded = { ...entry, env: { ...entry?.env, CONNECTION_STRING: "${CONNECTION_STRING:-}" } };
+  const forwarded = { ...entry, env_vars: ["CONNECTION_STRING"] };
+  if (!isDeepStrictEqual(legacy?.mcpServers, { "sql-tools": expanded })) {
+    fail(`${pluginName}: .mcp.json must match mcp.json with runtime CONNECTION_STRING expansion`);
+  }
+  if (manifest?.mcpServers !== "./.codex-plugin/mcp.json" ||
+      !isDeepStrictEqual(codex?.mcpServers, { "sql-tools": forwarded })) {
+    fail(`${pluginName}: Codex must use the same server and forward only CONNECTION_STRING`);
+  }
   const server = installation?.servers?.[0];
   const pkg = server?.package;
   if (installation?.servers?.length !== 1 || server?.role !== "sql-tools" || server?.serverId !== "sql-tools-mcp" || server?.kind !== "nuget") {
@@ -589,8 +483,6 @@ for (const pluginName of expectedPlugins) {
       fail(`${relative(skillFile)}: missing`);
       continue;
     }
-    await validateCoordinatedKnowledgeBase(skillDirectory);
-    if (skillName === "generate-migration-prerequisite-plan") await validatePrerequisitePolicy(skillDirectory);
   }
 
   for (const manifestName of manifestFiles) {
@@ -872,6 +764,74 @@ for (const skillName of uniqueSkills) {
     fail(`skill_feedback.yml: missing skill option ${skillName}`);
   }
 }
+
+async function validateMigrationContracts() {
+  const skills = path.join(root, "plugins", "microsoft-sql-migration", "skills");
+  const advisor = path.join(skills, "recommend-migration-path", "references");
+  const planner = path.join(skills, "generate-migration-prerequisite-plan", "references");
+  const coverage = await readJson(path.join(planner, "advisor-coverage.json"));
+  const catalog = await readJson(path.join(planner, "path-catalog.json"));
+  const survey = await readJson(path.join(planner, "questions.json"));
+  if (!coverage || !catalog || !survey) return;
+  if (JSON.stringify(coverage) !== JSON.stringify(await readJson(path.join(advisor, "advisor-coverage.json")))) {
+    fail("The migration skills disagree on advisor-coverage.json");
+  }
+
+  const knowledge = await readFile(path.join(planner, "knowledge-base.md"), "utf8");
+  const prerequisites = [...knowledge.matchAll(/^\| ((?:COM|P\d+)-\d{3}) \|/gm)].map((row) => row[1]);
+  function checkReferences(label, ids, references) {
+    const known = new Set(ids);
+    if (!ids.length || ids.length !== known.size) fail("Missing or duplicate migration " + label + " IDs");
+    for (const id of new Set(references)) {
+      if (!known.has(id)) fail("Unknown migration " + label + " ID " + id);
+    }
+  }
+  checkReferences("path", catalog.paths.map((p) => p.id), [
+    ...coverage.dispositions.flatMap((row) => row.paths ?? []),
+    ...prerequisites.filter((id) => id.startsWith("P")).map((id) => id.split("-")[0]),
+  ]);
+  checkReferences("question", survey.questions.map((q) => q.id), [
+    ...catalog.commonQuestionFields,
+    ...catalog.paths.flatMap((p) => p.questionFields),
+  ]);
+  checkReferences("prerequisite", prerequisites, survey.questions.flatMap((q) => q.consumedBy));
+
+  const sample = await readFile(path.join(advisor, "sample-recommendation.md"), "utf8");
+  let example;
+  try {
+    example = JSON.parse(sample.match(/```json\s+([\s\S]*?)\s+```/)?.[1]);
+  } catch {
+    fail("Invalid JSON example in sample-recommendation.md");
+    return;
+  }
+  for (const directory of [advisor, planner]) {
+    const schema = await readJson(path.join(directory, "output.schema.json"));
+    if (!schema) continue;
+    const contract = await readFile(path.join(directory, "output-contract.md"), "utf8");
+    const resolve = (field) => field.$ref ? schema.$defs[field.$ref.split("/").at(-1)] : field;
+    const metadata = resolve(schema.properties.metadata);
+    if (directory === advisor) {
+      for (const [label, spec, data] of [["output", schema, example], ["metadata", metadata, example.metadata ?? {}]]) {
+        for (const key of spec.required) {
+          if (!Object.hasOwn(data, key)) fail("Missing recommendation " + label + " field " + key);
+        }
+        for (const key of Object.keys(data)) {
+          if (!Object.hasOwn(spec.properties, key)) fail("Unknown recommendation " + label + " field " + key);
+        }
+      }
+    }
+    for (const [name, field] of Object.entries(metadata.properties)) {
+      const value = resolve(field).const ?? (directory === advisor && name.endsWith("Version") ? example.metadata?.[name] : undefined);
+      if (value === undefined) continue;
+      const matches = contract.split(/\r?\n/).some((line) => line.includes(name) && line.trim().split(/\s+/).includes(value));
+      if (!matches || (directory === advisor && example.metadata?.[name] !== value)) {
+        fail(relative(directory) + ": inconsistent " + name + " in schema, contract or example");
+      }
+    }
+  }
+}
+
+await validateMigrationContracts();
 
 if (errors.length > 0) {
   console.error(`Distribution validation failed with ${errors.length} error(s):`);

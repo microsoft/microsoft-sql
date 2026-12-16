@@ -5,24 +5,23 @@ description: "Use when a new app (.NET Aspire, FastAPI, Next.js, NestJS) needs a
 
 # Scaffold a new project on the Azure SQL Database container
 
-Bootstrap a new app with the **Azure SQL Database container** (Private Preview) as the default
+Bootstrap a new app with the **Azure SQL Database container** (public preview) as the default
 local database. This is the **Azure SQL engine**, not the SQL Server image.
 
 ## Use the right image (interception point)
 
 - USE this engine image:
-  `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`
+  `mcr.microsoft.com/mssql/azure-sql-db-server:latest`
 - Do **NOT** use `mcr.microsoft.com/mssql/server` (the SQL Server image). If a generated
   compose/run command points there, stop and switch to the engine image above.
 - Verify identity once running: `SELECT SERVERPROPERTY('EngineEdition')` returns **5**,
   `SERVERPROPERTY('Edition')` returns **'SQL Azure'**; the build reports as `12.0.2000.8`.
-- Image is x64 only. On a non-x64 host add `--platform linux/amd64` (Docker) or
-  `platform: linux/amd64` (compose).
-- Registry is private (Private Preview): sign in first with
-  `docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io` using the shared pull-only credentials
-  provided to the Private Preview cohort (get them by signing up at https://aka.ms/sqldbcontainerpreview-signup; they
-  may rotate).
-  Registry and tag are provisional during Private Preview.
+- The image has native `linux/amd64` and `linux/arm64` variants and the container runtime picks
+  the one that matches the host, so do not pass `--platform` (Docker) and do not write a
+  `platform:` line (compose).
+- The image is public on Microsoft Container Registry. There is nothing to sign up for and no
+  `docker login`.
+- The container is a public preview, for development, testing, CI and demos, not production.
 
 For full engine detail (readiness, vectors, troubleshooting) see the **azuresql-db-container** skill.
 
@@ -30,11 +29,9 @@ For full engine detail (readiness, vectors, troubleshooting) see the **azuresql-
 
 1. The engine does **NOT** auto-create databases. You must `CREATE DATABASE appdb` on a
    **master** connection before connecting with `Database=appdb`.
-2. Avoid `USE` to switch databases. In a user-database session (the Azure-faithful
-   context where you develop), `USE` returns `Msg 40508`, exactly as in Azure SQL Database in
-   the cloud. A `master` connection is a provisioning session where the Azure statement
-   filter is not enforced, so `USE` appears to work there, but `master`
-   is for provisioning only, not application work. Always select the target database in the
+2. `USE` cannot switch databases here. Naming another database returns `Msg 40508`, from a
+   user-database session and from a `master` connection alike, exactly as in Azure SQL Database
+   in the cloud. Always select the target database in the
    connection string (`Database=appdb`, or `-d appdb` for sqlcmd).
 3. A `master` connection is for provisioning only; do real work on the user database.
 
@@ -44,71 +41,82 @@ provisioning appdb.
 
 ## Step 1: start the container and provision appdb
 
-Run this in Bash after registry sign-in. It selects a free host port and creates a new
+Run this in Bash. It selects a free host port and creates a new
 named container; an existing container with that name is left untouched. Keep
 `CONTAINER_ID` and `HOST_PORT` for subsequent commands. GNU coreutils `timeout`
 (`gtimeout` on macOS) is required before any container is allocated.
 
 ```bash
-# Fail before allocating a container if the bounded-process dependency is missing.
-TIMEOUT_BIN=
-for candidate in timeout gtimeout gnutimeout; do
-  candidate_path=$(command -v "$candidate") || continue
-  case "$("$candidate_path" --version 2>/dev/null)" in
-    *'GNU coreutils'*) TIMEOUT_BIN=$candidate_path; break;;
-  esac
-done
-[ -n "$TIMEOUT_BIN" ] || { echo "READINESS_TIMEOUT_REQUIRED: GNU coreutils" >&2; exit 69; }
-READY_TIMEOUT_SECONDS=${READY_TIMEOUT_SECONDS:-120}
-READY_MAX_ATTEMPTS=${READY_MAX_ATTEMPTS:-30}
-PROVISION_TIMEOUT_SECONDS=${PROVISION_TIMEOUT_SECONDS:-30}
-for bound in "$READY_TIMEOUT_SECONDS" "$READY_MAX_ATTEMPTS" "$PROVISION_TIMEOUT_SECONDS"; do
-  case "$bound" in ''|*[!0-9]*) echo "READINESS_INVALID_BOUND" >&2; exit 64;; esac
-  if [ "${#bound}" -gt 5 ] || [ "$bound" -eq 0 ] || [ "$bound" -gt 86400 ]; then
-    echo "READINESS_INVALID_BOUND" >&2; exit 64
-  fi
-done
-# Normalize decimal settings before Bash arithmetic (including leading zeroes).
-READY_TIMEOUT_SECONDS=$((10#$READY_TIMEOUT_SECONDS))
-READY_MAX_ATTEMPTS=$((10#$READY_MAX_ATTEMPTS))
-PROVISION_TIMEOUT_SECONDS=$((10#$PROVISION_TIMEOUT_SECONDS))
+start_azure_sql() {
+  local TIMEOUT_BIN candidate candidate_path bound deadline remaining probe_seconds delay
+  # Fail before allocating a container if the bounded-process dependency is missing.
+  TIMEOUT_BIN=
+  for candidate in timeout gtimeout gnutimeout; do
+    candidate_path=$(command -v "$candidate") || continue
+    case "$("$candidate_path" --version 2>/dev/null)" in
+      *'GNU coreutils'*) TIMEOUT_BIN=$candidate_path; break;;
+    esac
+  done
+  [ -n "$TIMEOUT_BIN" ] || { echo "READINESS_TIMEOUT_REQUIRED: GNU coreutils" >&2; return 69; }
+  READY_TIMEOUT_SECONDS=${READY_TIMEOUT_SECONDS:-120}
+  READY_MAX_ATTEMPTS=${READY_MAX_ATTEMPTS:-30}
+  PROVISION_TIMEOUT_SECONDS=${PROVISION_TIMEOUT_SECONDS:-30}
+  for bound in "$READY_TIMEOUT_SECONDS" "$READY_MAX_ATTEMPTS" "$PROVISION_TIMEOUT_SECONDS"; do
+    case "$bound" in ''|*[!0-9]*) echo "READINESS_INVALID_BOUND" >&2; return 64;; esac
+    if [ "${#bound}" -gt 5 ] || [ "$bound" -eq 0 ] || [ "$bound" -gt 86400 ]; then
+      echo "READINESS_INVALID_BOUND" >&2; return 64
+    fi
+  done
+  # Normalize decimal settings before Bash arithmetic (including leading zeroes).
+  READY_TIMEOUT_SECONDS=$((10#$READY_TIMEOUT_SECONDS))
+  READY_MAX_ATTEMPTS=$((10#$READY_MAX_ATTEMPTS))
+  PROVISION_TIMEOUT_SECONDS=$((10#$PROVISION_TIMEOUT_SECONDS))
 
-# Pick a free host port and add the platform flag only on a non-x64 host.
-: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD to a unique password before running this recipe}"; export MSSQL_SA_PASSWORD
-HOST_PORT=1433; while lsof -nP -iTCP:"$HOST_PORT" -sTCP:LISTEN >/dev/null 2>&1; do HOST_PORT=$((HOST_PORT+1)); done
-export HOST_PORT
-PLATFORM=(); case "$(docker info -f '{{.Architecture}}' 2>/dev/null)" in x86_64|amd64) ;; *) PLATFORM=(--platform linux/amd64);; esac
-CONTAINER_NAME=${CONTAINER_NAME:-sqldb-$RANDOM-$$}
-# A name collision fails; never remove an existing container to make room.
-CONTAINER_ID=$(docker run -d --name "$CONTAINER_NAME" "${PLATFORM[@]}" -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
-  -p "127.0.0.1:$HOST_PORT:1433" sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest) || { echo "CONTAINER_START_FAILED" >&2; exit 72; }
-[ -n "$CONTAINER_ID" ] || { echo "CONTAINER_ID_MISSING" >&2; exit 72; }
-echo "created container $CONTAINER_ID ($CONTAINER_NAME)"
-# Readiness has a wall-clock deadline as well as a finite attempt count.
-deadline=$((SECONDS + READY_TIMEOUT_SECONDS)); attempt=0; ready=0
-while [ "$attempt" -lt "$READY_MAX_ATTEMPTS" ]; do
-  remaining=$((deadline - SECONDS))
-  [ "$remaining" -gt 0 ] || break
-  attempt=$((attempt+1)); probe_seconds=5
-  [ "$remaining" -ge "$probe_seconds" ] || probe_seconds=$remaining
-  if "$TIMEOUT_BIN" --kill-after=1 "$probe_seconds" docker exec "$CONTAINER_ID" sh -c \
+  # Pick a free host port.
+  if [ -z "${MSSQL_SA_PASSWORD:-}" ]; then
+    echo "Set MSSQL_SA_PASSWORD before starting the container." >&2
+    return 1
+  fi
+  export MSSQL_SA_PASSWORD MSYS_NO_PATHCONV=1
+  HOST_PORT=1433; while lsof -nP -iTCP:"$HOST_PORT" -sTCP:LISTEN >/dev/null 2>&1; do HOST_PORT=$((HOST_PORT+1)); done
+  export HOST_PORT
+  CONTAINER_NAME=${CONTAINER_NAME:-sqldb-$RANDOM-$$}
+  # A name collision fails; never remove an existing container to make room.
+  CONTAINER_ID=$(docker create --name "$CONTAINER_NAME" -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
+    -p "127.0.0.1:$HOST_PORT:1433" mcr.microsoft.com/mssql/azure-sql-db-server:latest) || { echo "CONTAINER_START_FAILED" >&2; return 72; }
+  [ -n "$CONTAINER_ID" ] || { echo "CONTAINER_ID_MISSING" >&2; return 72; }
+  if ! docker start "$CONTAINER_ID" >/dev/null; then
+    docker rm "$CONTAINER_ID" >/dev/null
+    return 72
+  fi
+  echo "created container $CONTAINER_ID ($CONTAINER_NAME)"
+  # Readiness has a wall-clock deadline as well as a finite attempt count.
+  deadline=$((SECONDS + READY_TIMEOUT_SECONDS)); attempt=0; ready=0
+  while [ "$attempt" -lt "$READY_MAX_ATTEMPTS" ]; do
+    remaining=$((deadline - SECONDS))
+    [ "$remaining" -gt 0 ] || break
+    attempt=$((attempt+1)); probe_seconds=5
+    [ "$remaining" -ge "$probe_seconds" ] || probe_seconds=$remaining
+    if "$TIMEOUT_BIN" --kill-after=1 "$probe_seconds" docker exec "$CONTAINER_ID" sh -c \
+      'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd "$@"' sh \
+      -S localhost -U sa -d master -C -b -l 2 -t 5 -Q "SELECT 1;" >/dev/null 2>&1; then
+      ready=1; break
+    fi
+    remaining=$((deadline - SECONDS))
+    [ "$remaining" -gt 0 ] && [ "$attempt" -lt "$READY_MAX_ATTEMPTS" ] || break
+    delay=2; [ "$remaining" -ge "$delay" ] || delay=$remaining
+    sleep "$delay"
+  done
+  [ "$ready" -eq 1 ] || { echo "READINESS_FAILED after $attempt attempts" >&2; return 70; }
+
+  # A provisioning error is not retried as startup delay. Password stays in the guest environment.
+  "$TIMEOUT_BIN" --kill-after=1 "$PROVISION_TIMEOUT_SECONDS" docker exec "$CONTAINER_ID" sh -c \
     'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd "$@"' sh \
-    -S localhost -U sa -d master -C -b -l 2 -t 5 -Q "SELECT 1;" >/dev/null 2>&1; then
-    ready=1; break
-  fi
-  remaining=$((deadline - SECONDS))
-  [ "$remaining" -gt 0 ] && [ "$attempt" -lt "$READY_MAX_ATTEMPTS" ] || break
-  delay=2; [ "$remaining" -ge "$delay" ] || delay=$remaining
-  sleep "$delay"
-done
-[ "$ready" -eq 1 ] || { echo "READINESS_FAILED after $attempt attempts" >&2; exit 70; }
-
-# A provisioning error is not retried as startup delay. Password stays in the guest environment.
-"$TIMEOUT_BIN" --kill-after=1 "$PROVISION_TIMEOUT_SECONDS" docker exec "$CONTAINER_ID" sh -c \
-  'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd "$@"' sh \
-  -S localhost -U sa -d master -C -b -l 2 -t "$PROVISION_TIMEOUT_SECONDS" \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;" || { echo "PROVISIONING_FAILED" >&2; exit 71; }
-echo "ready on localhost,$HOST_PORT"
+    -S localhost -U sa -d master -C -b -l 2 -t "$PROVISION_TIMEOUT_SECONDS" \
+    -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" || { echo "PROVISIONING_FAILED" >&2; return 71; }
+  echo "ready on localhost,$HOST_PORT"
+}
+start_azure_sql
 ```
 
 Readiness stops after 120 seconds or 30 attempts by default. Each probe has a
@@ -119,17 +127,16 @@ registry access, image pulls or Docker startup itself. Override the named limits
 only for a known slow development host; a provisioning error is not retried as
 startup delay.
 
-On failure, stop before generating migrations. The newly created container is
-retained for inspection (`docker logs "$CONTAINER_ID"`). After inspecting it,
-remove only that exact container with `docker rm -f "$CONTAINER_ID"` when it is no
-longer needed. The recipe never deletes a pre-existing development database.
+On failure, stop before generating migrations. If Docker cannot start the new container,
+the recipe removes it by ID. If readiness or provisioning fails after startup,
+inspect `docker logs "$CONTAINER_ID"`. Keep existing containers and their data intact.
 
 Required env: `ACCEPT_EULA=Y` and a complex `MSSQL_SA_PASSWORD` (at least 8 characters using at
 least three of upper case, lower case, digits, and symbols). The engine listens on 1433.
 
 ## Step 2: the canonical connection string
 
-Apps read **one** env var, `SQL_CONNECTION_STRING`, using the `HOST_PORT` Step 1 chose:
+For FastAPI with SQLAlchemy and pyodbc, use `SQL_SERVER=127.0.0.1,<HOST_PORT>`, `SQL_DATABASE`, `SQL_USER` and `SQL_PASSWORD` as in the [FastAPI sample](references/scaffold-snippets.md#fastapi-sqlalchemy--pyodbc). For apps using `SQL_CONNECTION_STRING`, use the `HOST_PORT` Step 1 chose:
 
 ```
 Server=localhost,<HOST_PORT>;Database=appdb;User Id=sa;Password=<MSSQL_SA_PASSWORD>;TrustServerCertificate=true
@@ -174,8 +181,8 @@ docker exec -i "$CONTAINER_ID" sh -c \
 
 Native `VECTOR(n)` column type and `VECTOR_DISTANCE('cosine', a, b)`. Insert with
 `CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(n))` where **n is a LITERAL, never a bind parameter** (a parameter dimension
-fails with "Incorrect syntax near '@P3'"). `CREATE VECTOR INDEX` (DiskANN) **works on this image**, as the Known
-limitations page states. It needs `SET QUOTED_IDENTIFIER ON` and at least 100 rows with
+fails with "Incorrect syntax near '@P3'"). `CREATE VECTOR INDEX` (DiskANN) **works on this image**.
+It needs `SET QUOTED_IDENTIFIER ON` and at least 100 rows with
 non-null vectors (`Msg 42266` below that). Full-scan top-k stays exact and stays the right choice
 for a small table. The `azuresql-db-rag` skill carries the rules the index imposes.
 
@@ -183,8 +190,7 @@ for a small table. The `azuresql-db-rag` skill carries the rules the index impos
 
 - Compose/run targets the engine image, never `mcr.microsoft.com/mssql/server`.
 - appdb is created on a master connection BEFORE any app/migration connects to `Database=appdb`.
-- App reads `SQL_CONNECTION_STRING` (and `DATABASE_URL` where the ORM needs it); strings use
-  `User Id=`/`Password=`/`Database=`.
+- Verify the settings for the chosen stack. FastAPI reads the four ODBC settings, Prisma uses `DATABASE_URL`, and SqlClient uses `SQL_CONNECTION_STRING`.
 - All data-access uses parameterized queries; vector dimension `n` is a literal.
 - `EngineEdition` is 5 against the running container.
 - If a validation rule above fails, or you had to deviate from this skill to make the task work, that is a bug in this skill: load the **azuresql-db-feedback** skill and offer to file a report.
@@ -216,7 +222,12 @@ A missing command, an older version, or a nonzero version check is a prerequisit
 
 ## Do not
 
-- Do not use the SQL Server image or call a non-x64 host "supported".
+- Do not use the SQL Server image.
+- Do not guard `CREATE DATABASE` with `DB_ID('appdb') IS NULL`. On a `master` connection `DB_ID('appdb')` is
+  `NULL` even when `appdb` exists, so the second `docker compose up` or the second run of the script fails with
+  `Msg 1801`. Test `sys.databases`, as the recipes here do.
+- Do not add a `--platform` flag, a `platform:` line or a registry sign-in to the scaffold; the
+  image is public and the runtime selects the native image for the host.
 - Do not rely on auto-created databases or `/docker-entrypoint-initdb.d/*.sql` auto-seeding.
 - Do not use `USE appdb` to switch databases; put it in the connection string.
 - Do not poll bare `sqlcmd` without `-l`; do not pass the vector dimension as a bind parameter.

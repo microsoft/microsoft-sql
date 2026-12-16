@@ -88,6 +88,9 @@ BEGIN
         , req.query_hash
         , req.query_plan_hash
         , OBJECT_NAME(st.objectid, st.dbid)                         AS object_name
+        , DB_NAME(req.database_id)                                  AS database_name
+        , s.host_name
+        , s.program_name
     FROM sys.dm_exec_requests  AS req
     JOIN sys.dm_exec_sessions  AS s
       ON req.session_id = s.session_id
@@ -116,6 +119,9 @@ BEGIN
         , req.query_hash
         , req.query_plan_hash
         , OBJECT_NAME(st.objectid, st.dbid)                         AS object_name
+        , DB_NAME(req.database_id)                                  AS database_name
+        , s.host_name
+        , s.program_name
     FROM sys.dm_exec_requests  AS req
     JOIN sys.dm_exec_sessions  AS s
       ON req.session_id = s.session_id
@@ -128,7 +134,12 @@ END
 ```
 
 **Interpreting results:**
-- `cpu_time_ms` → total CPU consumed by this request so far. The primary sort metric.
+- `cpu_time_ms` → total CPU consumed by this request so far. The primary sort metric. It is
+  cumulative for the whole request, so a batch that loops and waits (`WAITFOR`) between short
+  statements passes busy requests while idle: such a row has a non-CPU `wait_type`, an
+  `elapsed_time_ms` far above its CPU and, while it waits, a NULL `query_hash`. It is not a
+  current CPU consumer.
+- `database_name`, `host_name`, `program_name` → whose request it is. The view is server-wide.
 - `dop > 1` → query is using parallelism (SQL Server 2016+ only; NULL on earlier versions). Check if DOP is appropriate for the workload.
 - `logical_reads` → pages touched in memory. Very high values indicate scan-heavy queries.
 - `physical_reads > 0` → data being read from disk, not just CPU-bound.
@@ -168,12 +179,12 @@ SELECT TOP ({{TopN}})
     , DB_NAME(st.dbid)                                           AS database_name
     , OBJECT_NAME(st.objectid, st.dbid)                          AS object_name
 FROM sys.dm_exec_query_stats      AS qs
-CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
+CROSS APPLY sys.dm_exec_sql_text(qs.plan_handle) AS st  -- by plan_handle, dbid is set for ad hoc and prepared statements too
 WHERE qs.last_execution_time   >= DATEADD(HOUR, -{{HistoryLookbackHours}}, GETDATE())
   AND st.dbid = DB_ID()
 GROUP BY qs.query_hash, st.dbid, st.objectid
 HAVING SUM(qs.execution_count)   >= {{MinExecutionCount}}
-   AND SUM(qs.total_worker_time) >= {{MinTotalWorkerTimeUs}}
+    OR SUM(qs.total_worker_time) >= {{MinTotalWorkerTimeUs}}  -- either minimum keeps the statement
 ORDER BY SUM(qs.total_worker_time) DESC
 OPTION (MAXDOP 1);
 ```
@@ -236,10 +247,10 @@ SELECT TOP ({{TopN}})
     , MIN(qs.total_worker_time / NULLIF(qs.execution_count, 0)) / 1000 AS best_avg_cpu_ms
     , MAX(CASE WHEN st.objectid IS NULL OR st.objectid = 0 THEN NULL ELSE OBJECT_NAME(st.objectid, st.dbid) END) AS object_name
 FROM sys.dm_exec_query_stats      AS qs
-CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
+CROSS APPLY sys.dm_exec_sql_text(qs.plan_handle) AS st  -- by plan_handle, dbid is set for ad hoc and prepared statements too
 WHERE qs.last_execution_time >= DATEADD(HOUR, -{{HistoryLookbackHours}}, GETDATE())
   AND st.dbid = DB_ID()
-GROUP BY qs.query_hash
+GROUP BY qs.query_hash, qs.sql_handle  -- plans of one text: ad hoc texts that differ only in literals are cached one by one
 HAVING COUNT(DISTINCT qs.plan_handle) >= {{MinPlanCount}}
 ORDER BY COUNT(DISTINCT qs.plan_handle) DESC, SUM(qs.total_worker_time) DESC
 OPTION (MAXDOP 1);
@@ -256,6 +267,6 @@ OPTION (MAXDOP 1);
 |---------|----------------|
 | `plan_count >= 2` with large `worst/best` gap | Parameter sniffing — compare plans for different parameter values. Check if `OPTION (RECOMPILE)` or `OPTIMIZE FOR UNKNOWN` helps |
 | `plan_count >= 2` on a stored procedure | Classic parameter sniffing scenario — consider adding `WITH RECOMPILE`, plan guides, or splitting the proc by parameter patterns |
-| `plan_count >= 2` with similar `worst/best` | SET option differences (e.g., `ANSI_NULLS`, `QUOTED_IDENTIFIER`) across connections — check application connection strings |
+| `plan_count >= 2` with similar `worst/best` | SET option differences across connections (e.g., `ARITHABORT`, `CONCAT_NULL_YIELDS_NULL`, `DATEFORMAT`, `DATEFIRST`, `LANGUAGE`; `ANSI_NULLS` and `QUOTED_IDENTIFIER` only for ad hoc and prepared statements, because a procedure keeps the values it was created with) — check application connection strings |
 | Many queries with multiple plans | Systemic issue — check if statistics are stale (`DBCC SHOW_STATISTICS`), auto-stats is enabled, or CE model changed |
 | No rows returned | No plan instability detected — if performance is still poor, focus on Step 2b results |

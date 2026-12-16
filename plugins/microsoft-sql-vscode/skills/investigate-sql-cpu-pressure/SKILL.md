@@ -19,7 +19,7 @@ This skill orchestrates a layered investigation:
 1. Checking edition-appropriate CPU signals (resource stats on Azure SQL; scheduler snapshot on SQL Server)
 2. Identifying real-time CPU consumers and their wait types
 3. Shortlisting active offender hashes for targeted SQL text and plan analysis
-4. Reviewing historical plan-cache or database-scoped Query Store data for CPU consumers
+4. Reviewing historical plan-cache and database-scoped Query Store data for CPU consumers
 5. Detecting memory-grant waits and reduced grants that may contribute to spills
 6. Identifying plan quality smells (implicit conversions, spills, missing-index hints, key lookups, and scalar UDFs) by inspecting live plan XML
 7. **Conditional**: when the evidence points to specific workload queries, retrieving and analyzing the full SQL text and cached plan for the top offending `query_hash` values to produce concrete tuning recommendations
@@ -31,8 +31,8 @@ This skill orchestrates a layered investigation:
   (`mssql_list_database_connections`, `mssql_connect_database`, then `mssql_execute_query`); any
   other SQL tool the agent host provides for running T-SQL and reading result sets;
   [`sqlcmd`](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-utility) from a terminal. If the
-  SQL Tools MCP server is not connected or lists no connections, follow the the SQL tools of the Visual Studio Code MSSQL extension; this plugin does not ship the standalone SQL Tools MCP server
-  skill, which asks before installing or configuring anything. If no SQL tool can be made available,
+  SQL Tools MCP server is not connected or lists no connections, use the SQL tools in the VS Code MSSQL extension.
+  Ask before installing or configuring anything. If no SQL tool can be made available,
   provide the T-SQL for the user to run and ask for the results.
 - Least privilege: connect that tool with a diagnostic login that cannot write, for example one that
   holds only `VIEW SERVER PERFORMANCE STATE` (`VIEW SERVER STATE` before SQL Server 2022) or, on Azure
@@ -64,8 +64,8 @@ This skill orchestrates a layered investigation:
 | ConfirmLookbackMinutes | 10 | Window (minutes) for Azure SQL resource-statistics checks |
 | HistoryLookbackHours | 12 | Lookback window (hours) for recently active plan-cache or Query Store entries |
 | CpuThresholdMs | 1000 | Minimum `cpu_time` (ms) for a request to be included in real-time steps |
-| MinExecutionCount | 10 | Minimum number of executions a plan must have to appear in Step 4 results |
-| MinTotalWorkerTimeUs | 1000000 | Minimum cumulative `total_worker_time` (microseconds) for a plan to appear in Step 4 results (default = 1 second) |
+| MinExecutionCount | 10 | Plan-cache Step 4 keeps a statement shape with at least this many executions in total, or with at least `MinTotalWorkerTimeUs` of CPU |
+| MinTotalWorkerTimeUs | 1000000 | Plan-cache Step 4 keeps a statement shape with at least this much cumulative `total_worker_time` (microseconds; default = 1 second), or with at least `MinExecutionCount` executions |
 
 ## Investigation Workflow
 
@@ -118,7 +118,8 @@ never concatenate caller text, signs, decimal points, or expressions into SQL.
    - If permission checks are NULL (unknown), try the appropriate edition-specific
      query; report its actual result or error. If neither path has a usable permission,
      stop with an explicit access evidence gap, not "no CPU pressure."
-3. **Server-DMV path:** run the edition-specific Step 1 and Steps 2–6.
+3. **Server-DMV path:** run the edition-specific Step 1 and Steps 2–6. On major version 13 or
+   later and on Managed Instance, Step 4 includes the Query Store of the user's database.
    On SQL Server / MI, run Steps 2 → 3 → 4 → 5 → 6
    regardless of the Step 1 result: a scheduler snapshot or a lagging/low MI CPU
    average cannot rule out active pressure. If a later DMV fails, record its error
@@ -262,6 +263,9 @@ SELECT TOP ({{TopN}})
     , req.total_elapsed_time                                AS elapsed_time_ms
     , req.wait_type
     , req.wait_time                                         AS wait_time_ms
+    , DB_NAME(req.database_id)                              AS database_name
+    , s.host_name
+    , s.program_name
 FROM sys.dm_exec_requests  AS req
 JOIN sys.dm_exec_sessions  AS s
   ON req.session_id = s.session_id
@@ -295,7 +299,8 @@ OPTION (MAXDOP 1);
 not subtract them or compute a wait-to-CPU ratio for parallel requests.
 
 **Capture for downstream use:** the prevalent `wait_type` across the top rows, together with
-the scheduler snapshot and plan evidence. Row count of 0 does not establish whether active
+the scheduler snapshot and plan evidence. The view is server-wide: `database_name` and
+`host_name` say whose request each row is. Row count of 0 does not establish whether active
 sessions exist; still proceed to Steps 3–6.
 
 ---
@@ -305,8 +310,10 @@ sessions exist; still proceed to Steps 3–6.
 Load `references/step-3-active-offenders.md` and execute the query inside. It extends Step 2 with
 `object_name` and the `query_hash` / `query_plan_hash` pair that feeds Step 7.
 
-**Capture for downstream use:** the `(query_hash, query_plan_hash)` pairs of all returned rows —
-these are Step 7 shortlist candidates. Empty result set = no visible live request exceeds
+**Capture for downstream use:** the `(query_hash, query_plan_hash)` pairs of the returned rows
+that have a `query_hash` and belong to the databases the user asked about — these are Step 7
+shortlist candidates. A row waiting in `WAITFOR` with a NULL `query_hash` is an idle batch whose
+CPU accumulated earlier, not a current consumer. Empty result set = no visible live request exceeds
 `{{CpuThresholdMs}}` ms of CPU; continue to Step 4 for the historical view.
 
 ---
@@ -314,13 +321,22 @@ these are Step 7 shortlist candidates. Empty result set = no visible live reques
 ### Step 4: Historical Top CPU Consumers — Plan Cache (Cumulative)
 
 Server-DMV path only (SQL Server / IaaS / Edge and Managed Instance). Load
-`references/step-4-historical-plan-cache.md` and execute the query inside. Aggregates
-cumulative CPU since each plan was compiled, filtered to recently-active plans. Azure SQL
+`references/step-4-historical-plan-cache.md` and execute the queries inside. Aggregates
+cumulative CPU since each plan was compiled, filtered to recently-active plans, one row per
+statement shape (`query_hash`) and database: ad hoc statements that differ only in their
+literal values are cached one by one, and only their sum shows what they cost. Azure SQL
 Database and Fabric SQL Database use the database-scoped Query Store Step 4 instead.
+
+Then, on major version 13 or later and on Managed Instance, run the state check and Step 4 of
+`references/step-4-query-store-cpu.md` in the user's database as well. The plan cache keeps
+only what eviction, restarts and cache clears (including some `ALTER DATABASE` changes) have
+left, and Steps 2–3 see only what runs now: after an alert that is over, Query Store may be
+the only record of the CPU. Query Store off or unreadable is an evidence gap, not zero CPU.
 
 **Capture for downstream use:** the `(query_hash, query_plan_hash)` pairs whose
 `worker_time_per_exec_ms` > 1000 or whose `execution_count × worker_time_per_exec_ms` is in the
-top tier — Step 7 shortlist candidates.
+top tier, and the Query Store shapes with the most `recorded_cpu_ms` (with their `query_id` and
+`plan_id`) — Step 7 shortlist candidates.
 
 ---
 
@@ -353,12 +369,15 @@ concrete known anti-pattern.
 
 The database-scoped path uses its own Step 7 query in
 `references/step-4-query-store-cpu.md`; **never** run the server-plan-cache
-query under a database-only grant.
+query under a database-only grant. On the server-DMV path, use that Query Store query too
+for a shape that Step 4 found in Query Store but not in the plan cache.
 
 **Trigger — run Step 7 if ANY of the following are true:**
-- Step 3 returned one or more active offenders with `cpu_time_ms` above `{{CpuThresholdMs}}`.
+- Step 3 returned one or more active offenders with `cpu_time_ms` above `{{CpuThresholdMs}}`
+  and a non-NULL `query_hash`.
 - Step 4 returned plans with `worker_time_per_exec_ms` > 1000 ms or very high
-  `execution_count × worker_time_per_exec_ms` products.
+  `execution_count × worker_time_per_exec_ms` products, or Query Store shapes that hold a
+  large share of the recorded CPU.
 - Step 6 flagged at least one plan smell on an active session.
 
 If no trigger fires, **skip Step 7** and record "Step 7 skipped — no workload-query signal" in

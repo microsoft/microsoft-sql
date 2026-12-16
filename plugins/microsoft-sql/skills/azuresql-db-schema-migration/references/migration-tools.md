@@ -4,11 +4,9 @@ Full per-tool wiring for applying schema migrations to the local Azure SQL
 Database container. Every section assumes `appdb` was already provisioned on a
 **master** connection (see SKILL.md, "Start the container and provision appdb").
 The engine does not auto-create databases, so the database must exist and be
-selected in the connection string. Avoid `USE` to switch databases. In a
-user-database session (the Azure-faithful context where you develop), `USE`
-returns `Msg 40508`, exactly as in Azure SQL Database in the cloud. A `master`
-connection is a provisioning session where the Azure statement filter is not
-enforced, so `USE` appears to work there, but `master` is
+selected in the connection string. `USE` cannot switch databases here. Naming
+another database returns `Msg 40508`, from a user-database session and from a
+`master` connection alike, exactly as in Azure SQL Database in the cloud. `master` is
 for provisioning only, not application work. Always select the target database in
 the connection string (`Database=appdb`, or `-d appdb` for sqlcmd).
 
@@ -24,8 +22,11 @@ the connection string (`Database=appdb`, or `-d appdb` for sqlcmd).
 ## Shared connection facts
 
 - Engine identity: `EngineEdition` 5, `Edition` 'SQL Azure'. Not the SQL Server image.
-- Image: `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`
-  (x64 / linux/amd64 only; on a non-x64 host add `--platform linux/amd64`).
+- Image: `mcr.microsoft.com/mssql/azure-sql-db-server:latest`
+  (public on Microsoft Container Registry, no sign-in; native `linux/amd64` and
+  `linux/arm64` variants, so do not pass `--platform`). On an ARM64 host the
+  native image does not yet have full-text search, PolyBase Parquet or
+  extensibility runtimes; those are x64 only for now.
 - Canonical ADO.NET / sqlcmd connection string:
   `Server=localhost,1433;Database=appdb;User Id=sa;Password=<sa-password>;TrustServerCertificate=true`
   (`<sa-password>` is the container's `MSSQL_SA_PASSWORD`; the commands below read it from the environment)
@@ -75,7 +76,7 @@ Notes:
   ```
 - Generate an idempotent script to review before applying:
   `dotnet ef migrations script -i -o migrate.sql`, then apply with
-  `SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" sqlcmd -S "localhost,$HOST_PORT" -U sa -C -b -d appdb -i migrate.sql`.
+  `SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" sqlcmd -S "127.0.0.1,$HOST_PORT" -U sa -C -b -d appdb -i migrate.sql`.
 
 ## Prisma (Node)
 
@@ -157,7 +158,9 @@ export default defineConfig({
 Alembic uses a SQLAlchemy URL. With pyodbc and ODBC Driver 18:
 
 ```bash
-export SQL_CONNECTION_STRING="mssql+pyodbc://sa:$MSSQL_SA_PASSWORD@localhost,1433/appdb?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes"
+encoded=$(python -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["MSSQL_SA_PASSWORD"], safe=""))')
+export SQL_CONNECTION_STRING="mssql+pyodbc://sa:$encoded@127.0.0.1:$HOST_PORT/appdb?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes"
+unset encoded
 alembic upgrade head
 ```
 
@@ -165,7 +168,8 @@ In `alembic/env.py`, read the env var instead of hardcoding:
 
 ```python
 import os
-config.set_main_option("sqlalchemy.url", os.environ["SQL_CONNECTION_STRING"])
+# Escape percent signs from URL encoding for Alembic's ConfigParser.
+config.set_main_option("sqlalchemy.url", os.environ["SQL_CONNECTION_STRING"].replace("%", "%%"))
 ```
 
 Notes:
@@ -177,21 +181,29 @@ Notes:
 
 ## SqlPackage / DACPAC
 
-Use SqlPackage response-file support through shell process substitution so
-Publish and Extract receive the password without placing it in process
-arguments or a persistent file.
+SqlPackage reads arguments from a regular response file. The file briefly contains
+the password, so use a local temporary directory that enforces Unix permissions.
+The subshell restricts access to the current user and removes the file on exit.
 
 Publish a DACPAC to `appdb`:
 
 ```bash
-sqlpackage @<(printf '%s\n' \
-  '/Action:Publish' \
-  '/SourceFile:"./app.dacpac"' \
-  "/TargetServerName:\"localhost,$HOST_PORT\"" \
-  '/TargetDatabaseName:"appdb"' \
-  '/TargetUser:"sa"' \
-  "/TargetPassword:\"$MSSQL_SA_PASSWORD\"" \
-  '/TargetTrustServerCertificate:"true"')
+(
+  set +x
+  umask 077
+  args=$(mktemp) || exit 1
+  trap 'rm -f "$args"' EXIT
+  trap 'exit 1' HUP INT TERM
+  printf '%s\n' \
+    '/Action:Publish' \
+    '/SourceFile:"./app.dacpac"' \
+    "/TargetServerName:\"localhost,$HOST_PORT\"" \
+    '/TargetDatabaseName:"appdb"' \
+    '/TargetUser:"sa"' \
+    "/TargetPassword:\"$MSSQL_SA_PASSWORD\"" \
+    '/TargetTrustServerCertificate:"true"' > "$args" || exit 1
+  sqlpackage @"$args"
+)
 ```
 
 Notes:
@@ -200,24 +212,32 @@ Notes:
   master provisioning step create the database, then publish schema into it.
 - Extract the current schema for diffing:
   ```bash
-  sqlpackage @<(printf '%s\n' \
-    '/Action:Extract' \
-    "/SourceServerName:\"localhost,$HOST_PORT\"" \
-    '/SourceDatabaseName:"appdb"' \
-    '/SourceUser:"sa"' \
-    "/SourcePassword:\"$MSSQL_SA_PASSWORD\"" \
-    '/SourceTrustServerCertificate:"true"' \
-    '/TargetFile:"./app.dacpac"')
+  (
+    set +x
+    umask 077
+    args=$(mktemp) || exit 1
+    trap 'rm -f "$args"' EXIT
+    trap 'exit 1' HUP INT TERM
+    printf '%s\n' \
+      '/Action:Extract' \
+      "/SourceServerName:\"localhost,$HOST_PORT\"" \
+      '/SourceDatabaseName:"appdb"' \
+      '/SourceUser:"sa"' \
+      "/SourcePassword:\"$MSSQL_SA_PASSWORD\"" \
+      '/SourceTrustServerCertificate:"true"' \
+      '/TargetFile:"./app.dacpac"' > "$args" || exit 1
+    sqlpackage @"$args"
+  )
   ```
 
 ## Common failures
 
 - "Cannot open database 'appdb' requested by the login": `appdb` was not
   provisioned. Run the master provisioning step first.
-- `Msg 40508` (USE statement not supported): something issued `USE appdb` in a
-  user-database session, which returns this exactly as in Azure SQL Database in
-  the cloud. `USE` appears to work only on a `master` provisioning session
-  where the Azure statement filter is not enforced; select the database in the
+- `Msg 40508` (USE statement not supported): something issued `USE appdb` from
+  another database. Every session that is not already in `appdb` rejects it,
+  a `master` connection included, exactly as in Azure SQL Database in
+  the cloud; select the database in the
   connection string instead so code behaves identically in the cloud.
 - `Msg 913` / connection refused right after `docker run`: the engine was not
   ready. Run the ready-wait loop with `-b -l` before migrating.
@@ -226,4 +246,4 @@ Notes:
 - Login/cert errors with ODBC Driver 18 or sqlcmd: add `TrustServerCertificate`
   (`=yes` for ODBC URLs, `=true` for ADO.NET, `-C` for sqlcmd).
 - Tool points at `mcr.microsoft.com/mssql/server`: wrong image. Use
-  `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`.
+  `mcr.microsoft.com/mssql/azure-sql-db-server:latest`.

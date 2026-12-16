@@ -13,7 +13,7 @@ the Learn tutorial:
 
 - [Prerequisites](#prerequisites): what to have in place before you start.
 - [Required environment variables](#required-environment-variables): the `MSSQL_AAD_*` set the engine reads at start.
-- [Optional: bootstrap an Entra server admin at start](#optional-bootstrap-an-entra-server-admin-at-start): create the admin without a post-init `CREATE LOGIN`.
+- [Bootstrap an Entra server admin at start](#bootstrap-an-entra-server-admin-at-start): create the admin without a post-init `CREATE LOGIN`.
 - [Example: enable Entra on start](#example-enable-entra-on-start): the full run command with the certificate mounted.
 - [Verify](#verify): how to confirm the engine accepted the configuration.
 - [Do not](#do-not): the mistakes that make this fail silently.
@@ -37,7 +37,7 @@ the Learn tutorial:
 
 Mount the host `.pfx` read-only at that path.
 
-## Optional: bootstrap an Entra server admin at start
+## Bootstrap an Entra server admin at start
 
 Set all three to create an Entra login and grant it server admin when the
 container starts. You then do not need a post-init `CREATE LOGIN` or
@@ -54,7 +54,9 @@ container starts. You then do not need a post-init `CREATE LOGIN` or
 Replace the placeholders and the host path to your `.pfx`:
 
 ```bash
-docker run -d --name sqldb \
+export MSYS_NO_PATHCONV=1
+export MSSQL_SA_PASSWORD="${MSSQL_SA_PASSWORD:?Set the administrator password}"
+docker run -d --name "${CONTAINER_NAME:-sqldb}" \
   -e "ACCEPT_EULA=Y" \
   -e MSSQL_SA_PASSWORD \
   -e "MSSQL_AAD_CLIENT_ID=<client-id>" \
@@ -62,10 +64,10 @@ docker run -d --name sqldb \
   -e "MSSQL_AAD_CERTIFICATE_FILE_PATH=/var/opt/mssql/mssql-entra-id.pfx" \
   -v /path/to/mssql-entra-id.pfx:/var/opt/mssql/mssql-entra-id.pfx:ro \
   -p "127.0.0.1:${HOST_PORT:-1433}:1433" \
-  sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
+  mcr.microsoft.com/mssql/azure-sql-db-server:latest
 ```
 
-With optional admin bootstrap, add:
+For first-time setup, add these options before the image name to bootstrap an Entra administrator:
 
 ```bash
   -e "MSSQL_AAD_SERVER_ADMIN_NAME=user@contoso.com" \
@@ -73,8 +75,7 @@ With optional admin bootstrap, add:
   -e "MSSQL_AAD_SERVER_ADMIN_SID=00000000-0000-0000-0000-000000000000" \
 ```
 
-Without the optional admin variables, connect as `sa` after the engine is ready
-and create principals yourself.
+Sign in with Microsoft Entra ID as the bootstrapped administrator or an existing authorized Entra principal before creating other external principals.
 
 For cloud parity, prefer a contained user in the user database (connect to
 `appdb`, after it exists):
@@ -86,7 +87,8 @@ ALTER ROLE db_datawriter ADD MEMBER [my-app-identity];
 ```
 
 For a server-scoped login (server admin path), run on a **master** connection.
-It is server-scope; on a user-db session you would hit Msg 40508:
+It is server-scope; `CREATE LOGIN ... WITH PASSWORD` from a user-database connection
+fails with `Msg 5001` ("User must be in the master database"):
 
 ```sql
 CREATE LOGIN [user@contoso.com]
@@ -101,22 +103,16 @@ can appear even when Entra init then fails silently.
 1. Confirm the authentication manager did **not** fail:
 
 ```bash
-docker logs sqldb 2>&1 | grep -i "authentication manager initialization failed"
+docker logs "${CONTAINER_NAME:-sqldb}" 2>&1 | grep -i "authentication manager initialization failed"
 ```
 
 Expect no matches.
 
-2. Functional check: on a **master** connection as `sa`, run
-`CREATE LOGIN [some-principal] FROM EXTERNAL PROVIDER;` and **read the message text,
-not only the number**. On a container with no `MSSQL_AAD_*` configuration at all, image
-tag `18.0.226_4_147` fails the statement with **Msg 33134** and the detail `'Unable to
-query Azure AD certificate from local cert store.'`, which names the missing certificate,
-and build `18.0.310.0_253` ends the session instead (**Msg 596**, "Cannot continue the
-execution because the session is in the kill state"). Once Entra is configured, the
-same statement resolves the principal or fails naming the principal rather than the
-cert store. The number alone does not tell the two states apart, and 33134 does not mean
-Entra is configured; the message text does. Use a real UPN or object name when you intend
-to create the login.
+2. Sign in to `master` using the configured Entra administrator and run
+`SELECT ORIGINAL_LOGIN(), SUSER_SNAME();`. Confirm the expected identity.
+Create an external principal only when needed, from an authorized Entra session.
+Msg 33159 from `sa` describes the sign-in method and cannot verify Entra setup.
+Check certificate loading and tenant settings separately if Entra sign-in fails.
 
 ## Do not
 

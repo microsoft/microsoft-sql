@@ -24,10 +24,11 @@ dotnet tool install -g microsoft.sqlpackage
 Confirm it is on PATH:
 
 ```bash
-SqlPackage /version
+sqlpackage /version
 ```
 
-If `SqlPackage` is not found after install, add the dotnet tools directory to
+The tool's command is `sqlpackage`, in lower case: on Linux `SqlPackage` is not found. If `sqlpackage`
+is not found after install, add the dotnet tools directory to
 PATH (`$HOME/.dotnet/tools` on macOS/Linux).
 
 ## Action cheat sheet
@@ -53,15 +54,24 @@ container; use its default service tier rather than requesting an Azure service
 tier.
 
 ```bash
-SqlPackage @<(printf '%s\n' \
-  '/Action:Import' \
-  '/SourceFile:"./mydatabase.bacpac"' \
-  "/TargetConnectionString:\"Server=localhost,$HOST_PORT;Database=appdb;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true\"" \
-  '/p:CommandTimeout=0')
+(
+  set +x
+  umask 077
+  args=$(mktemp) || exit 1
+  trap 'rm -f "$args"' EXIT
+  trap 'exit 1' HUP INT TERM
+  printf '%s\n' \
+    '/Action:Import' \
+    '/SourceFile:"./mydatabase.bacpac"' \
+    "/TargetConnectionString:\"Server=localhost,$HOST_PORT;Database=appdb;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true\"" \
+    '/p:CommandTimeout=0' > "$args" || exit 1
+  sqlpackage @"$args"
+)
 ```
 
-The response file is supplied through shell process substitution, keeping the
-password out of the SqlPackage process arguments and off persistent storage.
+SqlPackage reads arguments from a regular response file. The file briefly contains
+the password, so use a local temporary directory that enforces Unix permissions.
+The subshell restricts access to the current user and removes the file on exit.
 
 Useful flags:
 
@@ -110,10 +120,9 @@ Then run SqlPackage from a machine that has it, targeting `localhost,$HOST_PORT`
   Import; leaving these service-tier options unset allows the container's
   defaults to apply.
 - **Msg 40508 (`USE` statement not supported)**: a script tried `USE <db>`.
-  Avoid `USE` to switch databases. In a user-database session (the
-  Azure-faithful context where you develop), `USE` returns `Msg 40508`, exactly as
-  in Azure SQL Database in the cloud. A `master` connection is a provisioning
-  session where the Azure statement filter is not enforced, so `USE` appears to work there, but `master` is for provisioning
+  `USE` cannot switch databases here. Naming another database returns
+  `Msg 40508`, from a user-database session and from a `master` connection alike,
+  exactly as in Azure SQL Database in the cloud. `master` is for provisioning
   only, not application work. Always select the target database in the connection
   string (`Database=appdb`, or `-d appdb` for sqlcmd).
 - **"Element ... is not supported in Microsoft Azure SQL Database v12"**: the
@@ -128,15 +137,15 @@ Because this is the Azure SQL Database engine (`EngineEdition = 5`,
 `Edition = 'SQL Azure'`), SQL Server-only features will not import:
 
 - Cross-database three-part-name references and most cross-DB queries.
-- `USE <db>`: a user-database session returns `Msg 40508` (see the entry above).
+- `USE <db>`: naming another database returns `Msg 40508` (see the entry above).
   Select the target database in the connection string instead.
 - Server-scoped objects: SQL Agent jobs, server logins, linked servers,
   filestream, some CLR, explicit filegroup/physical-file placement.
 - Unsupported collations or compatibility-level features from the source.
 
 After import, validate: `SERVERPROPERTY('EngineEdition')` must be `5`, then
-compare table counts and key row counts against the source. This is the Private
-Preview supported import path; treat the SqlPackage log as the source of truth
+compare table counts and key row counts against the source. This is the import
+path for the public preview container; treat the SqlPackage log as the source of truth
 for what was skipped.
 
 See the **azuresql-db-container** skill for the full connection model, readiness

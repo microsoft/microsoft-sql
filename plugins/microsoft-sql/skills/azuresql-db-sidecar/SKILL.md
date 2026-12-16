@@ -12,31 +12,31 @@ one-shot that creates `appdb`, and a `depends_on` gate.
 
 ## Load-bearing facts (inlined; full detail in azuresql-db-container)
 
-- This is the **Azure SQL Database engine** (Private Preview), not the SQL
+- This is the **Azure SQL Database engine** (public preview), not the SQL
   Server image `mcr.microsoft.com/mssql/server`. `SERVERPROPERTY('EngineEdition')`
   returns `5`, `SERVERPROPERTY('Edition')` returns `'SQL Azure'`, and the build
   reports as `12.0.2000.8`. If you were
   about to use the SQL Server image, stop and use this instead.
-- Image: `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`
-  (x64, `linux/amd64`). Registry and tag are provisional during Private Preview.
-- Registry credentials: the image lives in a private preview registry. Sign in
-  first with `docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io` using the
-  shared pull-only credentials provided when you sign up for the Private Preview
-  at https://aka.ms/sqldbcontainerpreview-signup (they may rotate) before
-  `docker compose up` or building the Dev Container.
-- Platform: x64 only. The compose snippets below set
-  `platform: linux/amd64` so the service starts on a non-x64 host.
+- Image: `mcr.microsoft.com/mssql/azure-sql-db-server:latest`.
+- No sign-in: the image is public on Microsoft Container Registry. There is
+  nothing to sign up for and no `docker login` before `docker compose up` or
+  building the Dev Container.
+- Platform: the image has native `linux/amd64` and `linux/arm64` variants and
+  the container runtime picks the one that matches the host, so the compose
+  snippets below set no `platform:` line. On an ARM64 host the native image
+  does not yet have full-text search, PolyBase Parquet or extensibility
+  runtimes; those are x64 only for now.
 - Required env: `ACCEPT_EULA=Y` and a complex `MSSQL_SA_PASSWORD` (8+ chars,
   upper/lower/digit/symbol). Engine listens on 1433.
 - The engine does **NOT** auto-create databases on connect. You must
   `CREATE DATABASE appdb` on a **master** connection before the app connects
   with `Database=appdb`. That is what the `sqldb-init` one-shot below does.
-- Avoid `USE` to switch databases. In a user-database session (the
-  Azure-faithful context where you develop), `USE` returns `Msg 40508`, exactly
-  as in Azure SQL Database in the cloud. A `master` connection is a provisioning
-  session where the Azure statement filter is not enforced, so `USE` appears to work there, but `master` is for provisioning
-  only, not application work. Always select the target database in the connection
-  string (`Database=appdb`, or `-d appdb` for sqlcmd).
+- `USE` cannot switch databases here. Naming another database returns
+  `Msg 40508`, from a user-database session and from a `master` connection
+  alike, exactly as in Azure SQL Database in the cloud. A `master` connection
+  is for provisioning only, not application work. Always select the target
+  database in the connection string (`Database=appdb`, or `-d appdb` for
+  sqlcmd).
 - App connection string (single `SQL_CONNECTION_STRING` env var, service name host):
   `Server=sqldb,1433;Database=appdb;User Id=sa;Password=<sa-password>;TrustServerCertificate=true`
   (`<sa-password>` is `MSSQL_SA_PASSWORD`; the compose and Dev Container files below interpolate it)
@@ -59,8 +59,7 @@ services:
   # ---- existing services stay exactly as they are ----
 
   sqldb:
-    image: sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-    platform: linux/amd64        # x64-only image; required on a non-x64 host
+    image: mcr.microsoft.com/mssql/azure-sql-db-server:latest
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD before running Docker Compose}"
@@ -79,8 +78,7 @@ services:
   # One-shot: the engine does NOT auto-create databases, so create appdb
   # (and seed it) before the app starts. Exits 0 when done.
   sqldb-init:
-    image: sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-    platform: linux/amd64
+    image: mcr.microsoft.com/mssql/azure-sql-db-server:latest
     depends_on:
       sqldb:
         condition: service_healthy
@@ -93,7 +91,7 @@ services:
     command:
       - >
         /opt/mssql-tools18/bin/sqlcmd -S sqldb -U sa -C -b
-        -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;"
+        -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
     restart: "no"
 
   app:
@@ -108,15 +106,14 @@ services:
       SQL_CONNECTION_STRING: "Server=sqldb,1433;Database=appdb;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=true"
 ```
 
-Bring it up (after `docker login`, see above):
+Bring it up (the image is public, so no sign-in comes first):
 
 ```bash
-docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io   # pull-only creds by signing up at https://aka.ms/sqldbcontainerpreview-signup
-docker compose pull                                      # refresh the daily-rebuilt :latest (compose reuses a cached image otherwise)
+docker compose pull   # refresh :latest, a moving tag (compose reuses a cached image otherwise)
 docker compose up -d
 ```
 
-`docker compose config` accepts this file, including the platform override, the escaped
+`docker compose config` accepts this file, including the escaped
 health check and both `depends_on` conditions, and rejects an unknown condition name. The
 engine image ships `sqlcmd` at `/opt/mssql-tools18/bin/sqlcmd`, which the health check and
 the init one-shot call. After `up`, the database container shows as `Running` before it is
@@ -131,7 +128,7 @@ The image does not auto-run init SQL. To seed, uncomment the `volumes` mount in
     command:
       - >
         /opt/mssql-tools18/bin/sqlcmd -S sqldb -U sa -C -b
-        -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;" &&
+        -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" &&
         /opt/mssql-tools18/bin/sqlcmd -S sqldb -U sa -C -b
         -d appdb -i /seed/seed.sql
 ```
@@ -154,11 +151,7 @@ Use Docker Compose as the Dev Container backend so the same `sqldb` +
 }
 ```
 
-Sign in to the registry on the host before "Reopen in Container":
-
-```bash
-docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io   # pull-only creds by signing up at https://aka.ms/sqldbcontainerpreview-signup
-```
+The image is public, so nothing has to sign in on the host before "Reopen in Container".
 
 The app container reaches the database at `sqldb,1433` over the compose network.
 
@@ -169,7 +162,7 @@ The app container reaches the database at `sqldb,1433` over the compose network.
   `condition: service_healthy`.
 - `sqldb-init` creates `appdb` and is gated by the app via
   `condition: service_completed_successfully`.
-- Both `sqldb` and `sqldb-init` set `platform: linux/amd64`.
+- Neither `sqldb` nor `sqldb-init` sets a `platform:` line.
 - Connection string uses `User Id=` / `Password=` / `Database=` and
   `TrustServerCertificate=true`; sqlcmd uses `-C`.
 - Existing services are unchanged except for added `depends_on`.
@@ -188,12 +181,18 @@ The app container reaches the database at `sqldb,1433` over the compose network.
 - Do not point the app at `localhost`; inside compose it is the `sqldb` service.
 - Do not rely on the app to create `appdb`, and do not assume the engine
   auto-creates it; the `sqldb-init` one-shot must run first.
-- Do not use `USE appdb` to switch databases; a user-database session returns
-  `Msg 40508`, exactly as in Azure SQL Database in the cloud. Select the target
+- Do not use `USE appdb` to switch databases; every session that is not already in
+  `appdb` rejects it with `Msg 40508`, a `master` connection included, exactly as in
+  Azure SQL Database in the cloud. Select the target
   database in the connection string (`Database=appdb`, or `-d appdb` for sqlcmd).
-- Do not drop `--platform` / `platform: linux/amd64`; the image is x64 only.
+- Do not add `--platform` or a `platform:` line; the runtime selects the native image for the host.
 - Do not depend on `/docker-entrypoint-initdb.d/*.sql`; it is not honored here.
-- Do not call a non-x64 host "supported"; it runs under emulation only.
+- Do not add a registry sign-in before `docker compose up`; the image is public.
+- Do not guard `CREATE DATABASE` with `DB_ID('appdb') IS NULL` in the init one-shot. `docker compose up` runs
+  the one-shot again every time, and on a `master` connection `DB_ID('appdb')` is `NULL` even when `appdb`
+  exists, so the second `up` fails with `Msg 1801`
+  (`service "sqldb-init" didn't complete successfully: exit 1`) and the app does not start. Test
+  `sys.databases`, as the snippet does.
 
 ## Staying current
 

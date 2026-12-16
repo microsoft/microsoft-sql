@@ -1,5 +1,7 @@
 # Missing Index Query Reference
 
+For XML queries with ODBC `sqlcmd`, use `sqlcmd -I` to enable `QUOTED_IDENTIFIER`.
+
 ### PlatformDetection
 
 ```sql
@@ -102,7 +104,7 @@ Use this deeper analysis when the user wants to go beyond DMV recommendations an
 
 #### Mode 1 — Missing Index Triage Only (`IsQueryRelatedTriage = 0`)
 
-Returns all missing indexes above the advantage threshold, deduplicated by index key so you don't see the same index suggested multiple times.
+Returns missing indexes meeting both the advantage and minimum-seek thresholds. Exact recommendations are deduplicated within each table, keeping the highest qualifying advantage. Equality, inequality, and included columns retain their original identifier text and case, so different tables, covering variants, and case-sensitive names remain distinct. Review overlapping recommendations before choosing an index; this deduplication does not consolidate them.
 
 ```sql
 -- Parameters
@@ -138,11 +140,18 @@ DECLARE @UserSeekCount  INT    = {{UserSeekCount}};
 SELECT *
 FROM (
     SELECT *,
-        ROW_NUMBER() OVER (PARTITION BY IndexKey ORDER BY IndexAdvantage DESC) AS rn
+        ROW_NUMBER() OVER (
+            PARTITION BY FullObjectName COLLATE Latin1_General_100_BIN2,
+                         EqualityColumns COLLATE Latin1_General_100_BIN2,
+                         InEqualityColumns COLLATE Latin1_General_100_BIN2,
+                         IncludedColumns COLLATE Latin1_General_100_BIN2
+            ORDER BY IndexAdvantage DESC
+        ) AS rn
     FROM MissingIndexes
+    WHERE IndexAdvantage >= @IndexAdvantage
+      AND UserSeeks >= @UserSeekCount
 ) AS Grouped
 WHERE rn = 1
-  AND IndexAdvantage >= @IndexAdvantage
 ORDER BY IndexAdvantage DESC
 OPTION (MAXDOP 1);
 ```
@@ -160,9 +169,9 @@ WITH (ONLINE = ON);  -- Enterprise / Azure SQL DB only
 
 #### Mode 2 — Query Triage: Aggregated by Query Hash (`IsQueryRelatedTriage = 1`, `AggregatedQuery = 1`)
 
-Use when the user wants to know **which query patterns** are driving the missing index, without seeing individual SQL text. Returns metrics aggregated by `query_hash`.
+Use when the user wants to know **which query patterns** are driving the missing index, without seeing individual SQL text. The first variant groups metrics by `query_hash` and `query_plan_hash`; the second preserves each Query Store query ID and plan ID.
 
-Uses `sys.dm_db_missing_index_group_stats_query` to directly link missing index groups → query hashes → Query Store execution metrics. No plan cache scanning or XML parsing — fast and accurate.
+Uses `sys.dm_db_missing_index_group_stats_query` to link missing index groups → query hashes → Query Store execution metrics without plan cache scanning or XML parsing. Each runtime observation contributes once within its group, regardless of how many indexes link to that hash. Final metrics repeat for each associated index; do not sum them across index rows. A shared hash identifies a query family, not proof that every statement or plan in that family needs the index; inspect the individual plans before recommending DDL.
 
 > **Requires:** SQL Server 2019+ or Azure SQL DB / MI / Fabric. Query Store must be enabled.
 
@@ -233,7 +242,7 @@ BEGIN
         WHERE migsq.user_seeks >= @UserSeekCount
     ),
     QueryStoreAgg AS (
-        -- Step 3: Pre-aggregate Query Store metrics per query_hash (weighted averages)
+        -- Step 3: Aggregate once per query_hash / plan hash, independent of index-link count
         SELECT
               qsq.query_hash
             , qsp.query_plan_hash
@@ -251,13 +260,13 @@ BEGIN
             , CAST(SUM(qsrs.count_executions * qsrs.avg_duration)
                 / NULLIF(SUM(qsrs.count_executions), 0) / 1000.0
                 AS DECIMAL(18,1))                                            AS weighted_avg_duration_ms
-        FROM QueryHashLinks                          AS qhl
-        JOIN sys.query_store_query                   AS qsq  ON qhl.query_hash = qsq.query_hash
+        FROM sys.query_store_query                   AS qsq
         JOIN sys.query_store_plan                    AS qsp  ON qsq.query_id   = qsp.query_id
         JOIN sys.query_store_runtime_stats           AS qsrs ON qsp.plan_id    = qsrs.plan_id
         JOIN sys.query_store_runtime_stats_interval  AS qsri
           ON qsrs.runtime_stats_interval_id = qsri.runtime_stats_interval_id
         WHERE qsri.start_time >= @StartTime
+          AND EXISTS (SELECT 1 FROM QueryHashLinks AS qhl WHERE qhl.query_hash = qsq.query_hash)
           AND qsrs.execution_type = 0   -- regular executions only (exclude aborted/exception)
           AND qsq.is_internal_query = 0
         GROUP BY qsq.query_hash, qsp.query_plan_hash
@@ -364,7 +373,7 @@ BEGIN
         WHERE migsq.user_seeks >= @UserSeekCount
     ),
     QueryStoreAgg AS (
-        -- Step 3: Pre-aggregate Query Store metrics per query_hash (weighted averages)
+        -- Step 3: Aggregate once per query_id / plan_id, independent of index-link count
         SELECT
               qsq.query_hash
             , qsq.query_id
@@ -381,13 +390,13 @@ BEGIN
             , CAST(SUM(qsrs.count_executions * qsrs.avg_duration)
                 / NULLIF(SUM(qsrs.count_executions), 0) / 1000.0
                 AS DECIMAL(18,1))                                            AS weighted_avg_duration_ms
-        FROM QueryHashLinks                          AS qhl
-        JOIN sys.query_store_query                   AS qsq  ON qhl.query_hash = qsq.query_hash
+        FROM sys.query_store_query                   AS qsq
         JOIN sys.query_store_plan                    AS qsp  ON qsq.query_id   = qsp.query_id
         JOIN sys.query_store_runtime_stats           AS qsrs ON qsp.plan_id    = qsrs.plan_id
         JOIN sys.query_store_runtime_stats_interval  AS qsri
           ON qsrs.runtime_stats_interval_id = qsri.runtime_stats_interval_id
         WHERE qsri.start_time >= @StartTime
+          AND EXISTS (SELECT 1 FROM QueryHashLinks AS qhl WHERE qhl.query_hash = qsq.query_hash)
           AND qsrs.execution_type = 0   -- regular executions only (exclude aborted/exception)
           AND qsq.is_internal_query = 0
         GROUP BY qsq.query_hash, qsq.query_id, qsp.plan_id
@@ -430,9 +439,9 @@ END
 
 #### Mode 3 — Query Triage: Detailed with SQL Text (`IsQueryRelatedTriage = 1`, `DetailedQuery = 1`)
 
-Use when the user needs to see the **actual SQL text** of the queries driving the missing index. Returns one row per unique query with full text, execution metrics, and the missing index columns.
+Use when the user needs to see the **actual SQL text** of queries correlated with a missing index. Returns one row per missing-index / Query Store query ID pair with full text, execution metrics, and the missing index columns.
 
-Uses `sys.dm_db_missing_index_group_stats_query` to directly link missing indexes → queries, then resolves SQL text via `last_statement_sql_handle` for precise query identification.
+Uses `sys.dm_db_missing_index_group_stats_query` to link each missing index to a `query_hash` family, then reads text through Query Store's `query_text_id`. Multiple query IDs can share a hash; this is family-level correlation, not proof that every matching statement needs that index. Verify the individual plans before recommending DDL. Metrics repeat for each associated index; do not sum them across index rows. `last_statement_sql_handle` is not used by this query and must not be passed to `sys.dm_exec_sql_text` (that function accepts the batch `last_sql_handle`).
 
 > **Requires:** SQL Server 2019+ or Azure SQL DB / MI / Fabric. Query Store must be enabled.
 
@@ -490,19 +499,17 @@ BEGIN
               * migs.avg_total_user_cost * (migs.avg_user_impact * 0.01)) >= @IndexAdvantage
     ),
     QueryLinks AS (
-        -- Step 2: Direct link — which queries need each missing index
-        -- Uses last_statement_sql_handle for precise query identification
-        SELECT
+        -- Step 2: One link per index / query-hash family, regardless of statement count
+        SELECT DISTINCT
               tmi.index_handle
             , migsq.query_hash
-            , migsq.last_statement_sql_handle
         FROM TargetMissingIndexes AS tmi
         JOIN sys.dm_db_missing_index_group_stats_query AS migsq
           ON tmi.index_group_handle = migsq.group_handle
         WHERE migsq.user_seeks >= @UserSeekCount
     ),
     QueryStoreDetail AS (
-        -- Step 3: Query Store execution metrics per query_id
+        -- Step 3: Aggregate once per query_id, independent of index-link count
         SELECT
               qsq.query_id
             , qsq.query_hash
@@ -520,13 +527,13 @@ BEGIN
             , CAST(SUM(qsrs.count_executions * qsrs.avg_duration)
                 / NULLIF(SUM(qsrs.count_executions), 0) / 1000.0
                 AS DECIMAL(18,1))                                            AS weighted_avg_duration_ms
-        FROM QueryLinks                              AS ql
-        JOIN sys.query_store_query                   AS qsq  ON ql.query_hash = qsq.query_hash
+        FROM sys.query_store_query                   AS qsq
         JOIN sys.query_store_plan                    AS qsp  ON qsq.query_id   = qsp.query_id
         JOIN sys.query_store_runtime_stats           AS qsrs ON qsp.plan_id    = qsrs.plan_id
         JOIN sys.query_store_runtime_stats_interval  AS qsri
           ON qsrs.runtime_stats_interval_id = qsri.runtime_stats_interval_id
         WHERE qsri.start_time >= @StartTime
+          AND EXISTS (SELECT 1 FROM QueryLinks AS ql WHERE ql.query_hash = qsq.query_hash)
           AND qsrs.execution_type = 0   -- regular executions only
           AND qsq.is_internal_query = 0
         GROUP BY qsq.query_id, qsq.query_hash, qsq.query_text_id
@@ -610,37 +617,39 @@ plans_with_missing AS
 SELECT
     p.query_plan,
     n.value('(@StatementText)[1]', 'VARCHAR(4000)') AS sql_text,
-    n.value('(//MissingIndexGroup/@Impact)[1]', 'FLOAT') AS impact,
-    DB_ID(REPLACE(REPLACE(n.value('(//MissingIndex/@Database)[1]', 'VARCHAR(128)'),'[',''),']','')) AS database_id,
-    OBJECT_ID(n.value('(//MissingIndex/@Database)[1]', 'VARCHAR(128)') + '.' +
-        n.value('(//MissingIndex/@Schema)[1]', 'VARCHAR(128)') + '.' +
-        n.value('(//MissingIndex/@Table)[1]', 'VARCHAR(128)')) AS [object_id],
-    n.value('(//MissingIndex/@Database)[1]', 'VARCHAR(128)') + '.' +
-        n.value('(//MissingIndex/@Schema)[1]', 'VARCHAR(128)') + '.' +
-        n.value('(//MissingIndex/@Table)[1]', 'VARCHAR(128)')
+    mig.value('(@Impact)[1]', 'FLOAT') AS impact,
+    DB_ID(REPLACE(REPLACE(mi.value('(@Database)[1]', 'VARCHAR(128)'),'[',''),']','')) AS database_id,
+    OBJECT_ID(mi.value('(@Database)[1]', 'VARCHAR(128)') + '.' +
+        mi.value('(@Schema)[1]', 'VARCHAR(128)') + '.' +
+        mi.value('(@Table)[1]', 'VARCHAR(128)')) AS [object_id],
+    mi.value('(@Database)[1]', 'VARCHAR(128)') + '.' +
+        mi.value('(@Schema)[1]', 'VARCHAR(128)') + '.' +
+        mi.value('(@Table)[1]', 'VARCHAR(128)')
         AS [object],
     (   SELECT DISTINCT c.value('(@Name)[1]', 'VARCHAR(128)') + ', '
-        FROM n.nodes('//ColumnGroup') AS t(cg)
+        FROM mi.nodes('ColumnGroup') AS t(cg)
         CROSS APPLY cg.nodes('Column') AS r(c)
         WHERE cg.value('(@Usage)[1]', 'VARCHAR(128)') = 'EQUALITY'
         FOR XML PATH('')
     ) AS equality_columns,
     (   SELECT DISTINCT c.value('(@Name)[1]', 'VARCHAR(128)') + ', '
-        FROM n.nodes('//ColumnGroup') AS t(cg)
+        FROM mi.nodes('ColumnGroup') AS t(cg)
         CROSS APPLY cg.nodes('Column') AS r(c)
         WHERE cg.value('(@Usage)[1]', 'VARCHAR(128)') = 'INEQUALITY'
         FOR XML PATH('')
     ) AS inequality_columns,
     (   SELECT DISTINCT c.value('(@Name)[1]', 'VARCHAR(128)') + ', '
-        FROM n.nodes('//ColumnGroup') AS t(cg)
+        FROM mi.nodes('ColumnGroup') AS t(cg)
         CROSS APPLY cg.nodes('Column') AS r(c)
         WHERE cg.value('(@Usage)[1]', 'VARCHAR(128)') = 'INCLUDE'
         FOR XML PATH('')
     ) AS include_columns
 FROM plans_with_missing p
 CROSS APPLY p.query_plan.nodes('//StmtSimple') AS q(n)
-WHERE n.exist('QueryPlan/MissingIndexes') = 1
-  AND n.value('(//MissingIndexGroup/@Impact)[1]', 'FLOAT') >= @MinImpact
+-- Keep each recommendation with its own statement, impact and column groups.
+CROSS APPLY n.nodes('QueryPlan/MissingIndexes/MissingIndexGroup') AS g(mig)
+CROSS APPLY mig.nodes('MissingIndex') AS i(mi)
+WHERE mig.value('(@Impact)[1]', 'FLOAT') >= @MinImpact
 ORDER BY impact DESC
 OPTION (MAXDOP 1);
 ```

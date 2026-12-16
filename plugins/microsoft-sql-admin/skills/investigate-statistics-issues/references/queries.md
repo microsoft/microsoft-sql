@@ -75,7 +75,8 @@ DECLARE @ModificationThresholdPct DECIMAL(5,2) = {{ModificationThresholdPct}};
 DECLARE @MinRowsInTable BIGINT = {{MinRowsInTable}};
 DECLARE @StaleDaysThreshold INT = {{StaleDaysThreshold}};
 DECLARE @CompatLevel INT;
-SELECT @CompatLevel = compatibility_level FROM sys.databases WHERE database_id = DB_ID();
+DECLARE @AutoUpdateOn BIT;
+SELECT @CompatLevel = compatibility_level, @AutoUpdateOn = is_auto_update_stats_on FROM sys.databases WHERE database_id = DB_ID();
 
 SELECT TOP ({{TopN}})
       QUOTENAME(DB_NAME())                                            AS database_name
@@ -107,13 +108,15 @@ SELECT TOP ({{TopN}})
     -- Auto-update threshold calculation
     , CASE 
         WHEN @CompatLevel >= 130
-             AND COALESCE(sp.unfiltered_rows, 0) >= 25001
+             AND COALESCE(sp.unfiltered_rows, 0) > 500
+             AND SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) < 500 + COALESCE(sp.unfiltered_rows, 0) * 0.2
         THEN 'Dynamic (sqrt)'
         ELSE 'Static (500+20%)'
       END                                                             AS auto_update_threshold_type
     , CASE 
         WHEN @CompatLevel >= 130
-             AND COALESCE(sp.unfiltered_rows, 0) >= 25001
+             AND COALESCE(sp.unfiltered_rows, 0) > 500
+             AND SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) < 500 + COALESCE(sp.unfiltered_rows, 0) * 0.2
         THEN CAST(SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) AS BIGINT)
         ELSE CASE
                WHEN COALESCE(sp.unfiltered_rows, 0) <= 500 THEN 501
@@ -121,10 +124,15 @@ SELECT TOP ({{TopN}})
              END
       END                                                             AS auto_update_threshold
     , CASE 
+        WHEN s.no_recompute = 1
+        THEN 'No - NORECOMPUTE: auto-update is off for this statistic'
+        WHEN @AutoUpdateOn = 0
+        THEN 'No - AUTO_UPDATE_STATISTICS is OFF for this database'
         WHEN sp.modification_counter >= 
              CASE 
                WHEN @CompatLevel >= 130
-                    AND COALESCE(sp.unfiltered_rows, 0) >= 25001
+                    AND COALESCE(sp.unfiltered_rows, 0) > 500
+                    AND SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) < 500 + COALESCE(sp.unfiltered_rows, 0) * 0.2
                THEN CAST(SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) AS BIGINT)
                ELSE CASE
                       WHEN COALESCE(sp.unfiltered_rows, 0) <= 500 THEN 501
@@ -134,6 +142,7 @@ SELECT TOP ({{TopN}})
         THEN 'Yes - Will auto-update on next query'
         ELSE 'No - Below threshold'
       END                                                             AS qualifies_for_auto_update
+    , s.no_recompute                                                  AS no_recompute
     , s.has_filter                                                    AS is_filtered
     , s.filter_definition                                             AS filter_definition
 FROM sys.stats s
@@ -155,6 +164,7 @@ ORDER BY modification_percent DESC, days_since_update DESC;
 **Typical interpretations:**
 - `modification_percent > 20%`: Statistics are significantly stale, likely causing poor estimates
 - `qualifies_for_auto_update = 'Yes'`: Next query using this statistic will trigger auto-update
+- `qualifies_for_auto_update` starts with `No - NORECOMPUTE` or `No - AUTO_UPDATE_STATISTICS is OFF`: the statistic will not refresh by itself however many rows change; only a manual `UPDATE STATISTICS` refreshes it
 - `sample_percent < 10%`: Low sample rate may cause inaccurate histograms
 
 **What to Do:**
@@ -247,7 +257,7 @@ OPTION (MAXDOP 1);
 | `sample_quality = 'Low Sample'` | Refresh with `UPDATE STATISTICS [schema].[table] [stats_name] WITH FULLSCAN;`. FULLSCAN is ideal but may be slow on very large tables (100M+ rows); `WITH SAMPLE 50 PERCENT` is a good compromise |
 | `histogram_quality = 'Poor'` on high-row tables | Run `UPDATE STATISTICS ... WITH FULLSCAN` — more sampled rows produce more histogram steps and better distribution representation |
 | `histogram_steps = 200` (maximum) | The histogram has maximum detail already. If cardinality estimates are still poor, consider creating filtered statistics on key value ranges or adding multi-column statistics |
-| `no_recompute = 1` | Someone disabled auto-update with `NORECOMPUTE`. Either schedule manual updates via a maintenance job, or re-enable: `UPDATE STATISTICS [schema].[table] [stats_name] WITH RESAMPLE, NORECOMPUTE=OFF;` |
+| `no_recompute = 1` | Auto-update is disabled for this statistic. Confirm whether this is an intentional manual-maintenance policy. If re-enabling is authorized, use `UPDATE STATISTICS [schema].[table] [stats_name] WITH RESAMPLE;` (or choose FULLSCAN/a sample rate appropriate to the evidence). Omit `NORECOMPUTE` to re-enable automatic updates; it is a flag, not an ON/OFF assignment in UPDATE STATISTICS. After execution, verify `sys.stats.no_recompute = 0`, the refreshed statistics properties, and database `AUTO_UPDATE_STATISTICS` remains enabled. |
 | `is_filtered = 1` with `sample_quality = 'Low Sample'` | Filtered statistics benefit significantly from FULLSCAN since they cover a subset of rows. Always prefer FULLSCAN for filtered statistics |
 
 > **Why you should NOT blindly use `sp_updatestats`:**
@@ -527,7 +537,8 @@ SELECT @CompatLevel = compatibility_level FROM sys.databases WHERE database_id =
         -- Calculate threshold based on compatibility level
         , CASE 
             WHEN @CompatLevel >= 130
-                 AND COALESCE(sp.unfiltered_rows, 0) >= 25001
+                 AND COALESCE(sp.unfiltered_rows, 0) > 500
+                 AND SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) < 500 + COALESCE(sp.unfiltered_rows, 0) * 0.2
             THEN CAST(SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) AS BIGINT)
             ELSE CASE
                    WHEN COALESCE(sp.unfiltered_rows, 0) <= 500 THEN 501
@@ -549,7 +560,8 @@ SELECT TOP ({{TopN}})
     , mv.modification_counter                                         AS pending_changes
     , mv.recompile_trigger_point
     , CASE 
-        WHEN mv.compat_level >= 130 AND mv.unfiltered_rows >= 25001 
+        WHEN mv.compat_level >= 130 AND mv.unfiltered_rows > 500
+             AND SQRT(1000.0 * mv.unfiltered_rows) < 500 + mv.unfiltered_rows * 0.2
         THEN 'Dynamic (sqrt(1000 * rows))'
         ELSE 'Static (500 + 20%)'
       END                                                             AS algorithm_type
@@ -600,6 +612,11 @@ ORDER BY
     OPTION (MAXDOP 1);
 ```
 
+**For one table** (the newest-rows check in SKILL.md): the last `WHERE` keeps only statistics at
+least half way to their threshold, so a statistic far below it is not listed. Replace that line with
+`WHERE mv.object_id = OBJECT_ID(N'dbo.YourTable')` to list every statistic of the table with its
+threshold.
+
 **Interpreting urgency levels:**
 - `OVERDUE`: Auto-update will trigger on next query compilation using this statistic
 - `IMMINENT`: Very close to triggering; consider proactive update
@@ -614,7 +631,7 @@ ORDER BY
 | `urgency_level = 'OVERDUE'` and `auto_update_disabled = 0` | No action needed — the next query that triggers compilation will auto-update. If query latency spikes are a concern, proactively update now: `UPDATE STATISTICS [schema].[table] [stats_name] WITH FULLSCAN;` |
 | `urgency_level = 'OVERDUE'` and `auto_update_disabled = 1` | **Urgent** — auto-update is blocked by `NORECOMPUTE`. Manually update: `UPDATE STATISTICS [schema].[table] [stats_name] WITH FULLSCAN;` Consider removing `NORECOMPUTE` if it was set unintentionally |
 | `urgency_level = 'IMMINENT'` | Proactively update during a maintenance window to avoid runtime auto-update latency during business hours |
-| `algorithm_type = 'Static (500 + 20%)'` on tables > 25K rows | The database is using the legacy threshold. Upgrade compatibility level to 130+ to enable the dynamic sqrt formula which triggers updates much earlier: `ALTER DATABASE [db] SET COMPATIBILITY_LEVEL = 130;` (test workload first) |
+| `algorithm_type = 'Static (500 + 20%)'` on tables > about 19,700 rows | The database is using the legacy threshold. Upgrade compatibility level to 130+ to enable the dynamic sqrt formula which triggers updates much earlier: `ALTER DATABASE [db] SET COMPATIBILITY_LEVEL = 130;` (test workload first) |
 | `estimated_hours_to_trigger` is small | Even if `urgency_level` is only MODERATE, a high `velocity_per_hour` means the threshold will be reached soon. Plan a proactive update to avoid runtime auto-update latency |
 | `hours_since_update` very large | Even if below threshold, very old statistics may have shifted distributions. Consider a proactive FULLSCAN update |
 
@@ -716,18 +733,44 @@ OPTION (MAXDOP 1);
 
 **Ascending key analysis:**
 - `leading_is_identity = 1`: Identity columns are ascending; histogram trailing edge may be stale
-- Date/Time leading columns: Common ascending key pattern; consider trace flag 2371 implications
+- Date/Time leading columns: Common ascending key pattern. Trace flag 2371 matters only below compatibility level 130: from SQL Server 2016, at level 130 and above, the dynamic auto-update threshold is built in and the flag has no effect
 - `histogram_steps = 200`: Maximum reached; ascending values may extend beyond histogram coverage
 
 **What to Do:**
 
 | Scenario | Action |
 |----------|--------|
-| `ascending_key_risk = 'Potential ascending key issue'` | New values inserted beyond the histogram's last step get estimated as 1 row. Fix: update statistics more frequently, or on SQL 2016+ use `OPTION (QUERYTRACEON 2389)` or `OPTION (QUERYTRACEON 2390)` to enable ascending key detection at the query level |
+| `ascending_key_risk = 'Potential ascending key issue'` | Values inserted since the last update lie beyond the histogram's last step (confirm with the query below). The estimate for such a range depends on the cardinality estimator (Step 12): the legacy estimator estimates 1 row; the default estimator (compatibility level 120 and later) assumes rows have arrived and estimates more than 1, which is still a guess. Fix: update the statistic after each load. Trace flags 2389 and 2390 amend the histogram at compile time only under the legacy estimator and have no effect under the default one; neither gives the real count |
 | `ascending_key_risk` = Date/Time leading column | Same issue as identity — new dates extend beyond histogram. Schedule more frequent `UPDATE STATISTICS ... WITH FULLSCAN` on these tables (e.g., hourly or after each batch load) |
 | `column_count > 3` | Multi-column statistics with many columns have diminishing returns. The optimizer only uses density vectors for columns beyond the first. Review whether the statistic is actually used by cached plans (cross-reference with Step 4) |
 | `histogram_steps = 200` on ascending key | The histogram is full and new values spill past the last step. Consider creating a filtered statistic on recent data ranges: `CREATE STATISTICS [stat_recent] ON [table]([col]) WHERE [col] >= '2024-01-01' WITH FULLSCAN;` |
 | `is_filtered = 1` with ascending key risk | Filtered statistics on ascending columns need more frequent updates since the filter predicate may exclude new data. Ensure the filter range covers the active data window |
+
+**Confirm the gap for one table.** Replace the table name. Needs SQL Server 2016 SP1 CU2 or later,
+Azure SQL Database or Azure SQL Managed Instance, and SELECT permission on the statistics' columns.
+
+```sql
+SELECT
+      s.name                                                          AS stats_name
+    , sp.last_updated
+    , sp.rows
+    , sp.modification_counter
+    , h.range_high_key                                                AS last_histogram_step
+FROM sys.stats AS s
+CROSS APPLY sys.dm_db_stats_properties(s.object_id, s.stats_id) AS sp
+CROSS APPLY (
+    SELECT TOP (1) hh.range_high_key
+    FROM sys.dm_db_stats_histogram(s.object_id, s.stats_id) AS hh
+    ORDER BY hh.step_number DESC
+) AS h
+WHERE s.object_id = OBJECT_ID(N'dbo.YourTable')
+ORDER BY s.stats_id
+OPTION (MAXDOP 1);
+```
+
+- `last_histogram_step` older than the newest value in the column, with `modification_counter > 0`:
+  the newest rows are past the histogram. A query that filters on them is estimated as Step 12
+  describes, not from the histogram.
 
 ---
 
@@ -1127,6 +1170,18 @@ WHERE d.database_id = DB_ID()
 OPTION (MAXDOP 1);
 ```
 
+Which cardinality estimator the database uses (SQL Server 2016 and later, Azure SQL Database,
+Azure SQL Managed Instance):
+
+```sql
+SELECT
+      c.name
+    , c.value
+FROM sys.database_scoped_configurations AS c
+WHERE c.name = N'LEGACY_CARDINALITY_ESTIMATION'
+OPTION (MAXDOP 1);
+```
+
 **What to Do:**
 
 | Scenario | Action |
@@ -1134,6 +1189,7 @@ OPTION (MAXDOP 1);
 | `is_auto_create_stats_on = 0` | **Critical.** Re-enable immediately: `ALTER DATABASE [db] SET AUTO_CREATE_STATISTICS ON;` Without this, the optimizer cannot create column-level statistics for predicates, leading to cardinality estimation errors across the workload |
 | `is_auto_update_stats_on = 0` | **Critical.** Re-enable: `ALTER DATABASE [db] SET AUTO_UPDATE_STATISTICS ON;` Disabling this means statistics go stale indefinitely unless manually updated. Only disable if you have a robust scheduled maintenance plan |
 | `is_auto_update_stats_async_on = 0` on OLTP databases | Enable async updates to prevent query blocking: `ALTER DATABASE [db] SET AUTO_UPDATE_STATISTICS_ASYNC ON;` Synchronous auto-update blocks the triggering query while statistics are refreshed — on large tables this can cause multi-second stalls |
+| `LEGACY_CARDINALITY_ESTIMATION` value = 1, or `compatibility_level < 120` | The database uses the legacy cardinality estimator. For a range past a histogram's last step it estimates 1 row, where the default estimator estimates more (Step 7). Report it as a finding. Turning the setting off (`ALTER DATABASE SCOPED CONFIGURATION SET LEGACY_CARDINALITY_ESTIMATION = OFF;`) changes estimates for every query in the database, so test first. Where the compatibility level is 120 or later, try one query under the default estimator with `OPTION (USE HINT('FORCE_DEFAULT_CARDINALITY_ESTIMATION'))` (SQL Server 2016 SP1 and later) |
 | `compatibility_level < 130` on SQL 2016+ | Consider upgrading: `ALTER DATABASE [db] SET COMPATIBILITY_LEVEL = 130;` (test first). Level 130+ enables the dynamic sqrt auto-update threshold, which triggers statistics updates much earlier on large tables |
 | `is_auto_create_stats_incremental_on = 0` with partitioned tables | If you have large partitioned tables, consider enabling: `ALTER DATABASE [db] SET AUTO_CREATE_STATISTICS ON (INCREMENTAL = ON);` This creates partition-aware statistics that update faster |
 
@@ -1432,7 +1488,8 @@ SELECT TOP ({{TopN}})
     -- Auto-update threshold
     , CASE
         WHEN @CompatLevel >= 130
-             AND COALESCE(sp.unfiltered_rows, 0) >= 25001
+             AND COALESCE(sp.unfiltered_rows, 0) > 500
+             AND SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) < 500 + COALESCE(sp.unfiltered_rows, 0) * 0.2
         THEN CAST(SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) AS BIGINT)
         ELSE CASE
                WHEN COALESCE(sp.unfiltered_rows, 0) <= 500 THEN 501
@@ -1442,7 +1499,8 @@ SELECT TOP ({{TopN}})
     , CAST(100.0 * sp.modification_counter
            / NULLIF(CASE
                WHEN @CompatLevel >= 130
-                    AND COALESCE(sp.unfiltered_rows, 0) >= 25001
+                    AND COALESCE(sp.unfiltered_rows, 0) > 500
+                    AND SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) < 500 + COALESCE(sp.unfiltered_rows, 0) * 0.2
                THEN CAST(SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) AS BIGINT)
                ELSE CASE
                       WHEN COALESCE(sp.unfiltered_rows, 0) <= 500 THEN 501
@@ -1474,7 +1532,8 @@ WHERE o.type = 'U'
   AND sp.modification_counter >=
       CASE
         WHEN @CompatLevel >= 130
-             AND COALESCE(sp.unfiltered_rows, 0) >= 25001
+             AND COALESCE(sp.unfiltered_rows, 0) > 500
+             AND SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) < 500 + COALESCE(sp.unfiltered_rows, 0) * 0.2
         THEN CAST(SQRT(1000.0 * COALESCE(sp.unfiltered_rows, 0)) AS BIGINT)
         ELSE CASE
                WHEN COALESCE(sp.unfiltered_rows, 0) <= 500 THEN 501

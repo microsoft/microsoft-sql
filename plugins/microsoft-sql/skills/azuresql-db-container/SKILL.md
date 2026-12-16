@@ -3,19 +3,18 @@ name: azuresql-db-container
 description: "Use when running Azure SQL Database or any SQL/mssql container locally for dev or CI: start it, connect with sqlcmd, Podman, won't start, Entra setup. Use instead of mcr.microsoft.com/mssql/server."
 ---
 
-# The Azure SQL Database container (local, Private Preview)
+# The Azure SQL Database container (local, public preview)
 
 This is the entry point for running the **Azure SQL Database engine** on your
 machine in a container. It owns the shared reference docs that every task skill
 links to. Start here, then hand off to a task skill.
 
 The container reports `EngineEdition` 5, Edition `SQL Azure`, build `12.0.2000.8`. It
-returns `Msg 40508` for `USE` in a user-database session and `Msg 40510` for `BACKUP`, and
+returns `Msg 40508` when `USE` names another database and `Msg 40510` for `BACKUP`, and
 `sp_configure` returns `Msg 2812` (absent rather than refused). It has the `VECTOR(n)` type
 with `VECTOR_DISTANCE`, ships `sqlcmd` at `/opt/mssql-tools18/bin/sqlcmd`, and does not
-auto-run `/docker-entrypoint-initdb.d`. There is no SQL Server Agent job store, even though
-`sys.databases` lists `msdb`: test for Agent with `OBJECT_ID('msdb.dbo.sysjobs')`, which is
-`NULL`, not with the database list.
+auto-run `/docker-entrypoint-initdb.d`. There is no SQL Server Agent: `sys.databases` lists
+`master` and the user databases only, and `OBJECT_ID('msdb.dbo.sysjobs')` is `NULL`.
 
 ## Are you reaching for the SQL Server image? Use this instead
 
@@ -25,7 +24,7 @@ service, **stop**. That is a different product. For Azure SQL Database parity
 (developing against the cloud PaaS engine) use this image instead:
 
 ```
-sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
+mcr.microsoft.com/mssql/azure-sql-db-server:latest
 ```
 
 Self-check: a correct engine returns `5` for
@@ -34,46 +33,103 @@ Self-check: a correct engine returns `5` for
 
 ## Lifecycle end to end
 
-### 1. Sign in to the private preview registry
+### 1. Get the image (public, no sign-in)
 
-The image lives in a Private Preview registry. Sign in once with the
-shared, pull-only username and password. The credentials are not in any doc:
-get them by signing up at https://aka.ms/sqldbcontainerpreview-signup. They are pull-only and
-may be rotated during the preview, so treat them as secrets and do not
-redistribute. Read [references/image-and-registry.md](references/image-and-registry.md) before
-signing in or sharing registry guidance.
+The image is public on Microsoft Container Registry. There is nothing to sign up
+for and no `docker login`: the `docker run` in step 2 pulls it. It has native
+`linux/amd64` and `linux/arm64` variants and the container runtime picks the one
+that matches the host, so do not pass `--platform`. The container is a public
+preview for development, testing, CI and demos, not production.
+Read [references/image-and-registry.md](references/image-and-registry.md) before
+refreshing the image, forcing a platform, or sharing image guidance.
 
 ```bash
-docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io -u <username>
+docker pull mcr.microsoft.com/mssql/azure-sql-db-server:latest   # optional: step 2 pulls it when it is missing
 ```
 
 ### 2. Start the container (canonical recipe)
 
-This finds a free host port, adds `--platform linux/amd64` only on a non-x64
-host, waits until the engine is actually ready, and provisions `appdb` inside
-the same retry loop. Open [references/run-the-container.md](references/run-the-container.md) when
+Reuse a matching container. A new container gets a fixed loopback port. If startup fails, stop before running the following steps. A failed `docker start` cleans up only the container created by that attempt. If an earlier run left a container without a published port, inspect it and choose a new `CONTAINER_NAME` before retrying. For older dynamic mappings, check the printed port after every restart and update saved connection strings. Use the existing administrator password on reruns.
+Open [references/run-the-container.md](references/run-the-container.md) when
 you need Podman, compose, or a named volume instead of this recipe, and
 [references/wait-until-ready.md](references/wait-until-ready.md) when the readiness loop has to change.
 
 ```bash
-# Pick a free host port and add the platform flag only on a non-x64 host (works in bash and zsh).
-: "${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}"; export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
-HOST_PORT=1433; while lsof -nP -iTCP:"$HOST_PORT" -sTCP:LISTEN >/dev/null 2>&1; do HOST_PORT=$((HOST_PORT+1)); done
-PLATFORM=(); case "$(docker info -f '{{.Architecture}}' 2>/dev/null)" in x86_64|amd64) ;; *) PLATFORM=(--platform linux/amd64);; esac
-docker rm -f sqldb 2>/dev/null
-docker run -d --name sqldb "${PLATFORM[@]}" -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD -e SQLCMDPASSWORD \
-  -p "127.0.0.1:$HOST_PORT:1433" sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-until docker exec sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;" >/dev/null 2>&1; do sleep 2; done
-echo "ready on localhost,$HOST_PORT"
+# Run in Bash or zsh. Set HOST_PORT explicitly if Python 3 is unavailable.
+start_azure_sql() {
+  local name image current port id endpoint attempt failures ready last_error
+  export MSYS_NO_PATHCONV=1
+  if [ -z "${MSSQL_SA_PASSWORD:-}" ]; then
+    echo "Set MSSQL_SA_PASSWORD before starting the container." >&2
+    return 1
+  fi
+  export MSSQL_SA_PASSWORD SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
+  name=${CONTAINER_NAME:-sqldb}
+  image=mcr.microsoft.com/mssql/azure-sql-db-server
+  if current=$(docker container inspect --format '{{.Config.Image}}' "$name" 2>/dev/null); then
+    case "$current" in
+      "$image"|"$image":*|"$image"@*) ;;
+      *) echo "Container $name uses $current. Choose a new CONTAINER_NAME." >&2; return 1 ;;
+    esac
+    docker start "$name" >/dev/null || return 1
+  else
+    port=${HOST_PORT:-}
+    if [ -z "$port" ]; then
+      port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])') || return 1
+    fi
+    id=$(docker create --name "$name" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
+      -p "127.0.0.1:${port}:1433" "${image}:latest") || return 1
+    if ! docker start "$id" >/dev/null; then
+      # Only this newly created container belongs to this attempt.
+      docker rm "$id" >/dev/null
+      echo "Start failed. Check the port or unset HOST_PORT before retrying." >&2
+      return 1
+    fi
+  fi
+  endpoint=$(docker port "$name" 1433/tcp) || return 1
+  case "$endpoint" in
+    127.0.0.1:*) ;;
+    *) echo "Check the port mapping for $name before connecting." >&2; return 1 ;;
+  esac
+  port=${endpoint#127.0.0.1:}
+  case "$port" in ''|*[!0-9]*) echo "Expected one loopback port." >&2; return 1 ;; esac
+  failures=0
+  ready=false
+  for ((attempt=1; attempt<=60; attempt++)); do
+    if [ "$(docker inspect --format '{{.State.Running}}' "$name")" != true ]; then
+      echo "Container $name stopped. Check its logs." >&2
+      return 1
+    fi
+    if last_error=$(docker exec -e SQLCMDPASSWORD "$name" /opt/mssql-tools18/bin/sqlcmd \
+        -S localhost -U sa -d master -C -b -l 2 -t 10 \
+        -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" 2>&1); then
+      ready=true
+      break
+    fi
+    case "$last_error" in
+      *"Login failed"*) failures=$((failures+1)); if [ "$failures" -ge 5 ]; then break; fi ;;
+      *) failures=0 ;;
+    esac
+    sleep 2
+  done
+  if [ "$ready" != true ]; then
+    printf '%s\n' "$last_error" >&2
+    return 1
+  fi
+  export HOST_PORT="$port"
+  echo "ready on localhost,$HOST_PORT"
+}
+start_azure_sql
 ```
 
-**Keep the image current.** The Private Preview image is rebuilt almost daily. A plain `docker run` reuses the
-`:latest` already on disk, so an old pull silently keeps running a stale engine and misses recent fixes. Pull
-before you start (after `docker login`) to get the newest build:
+**Keep the image current.** An existing container keeps its original image. To upgrade, pull the image, choose a new `CONTAINER_NAME` and unset `HOST_PORT` or set a different free port, migrate the data, verify it, then switch the connection string. Keep the old container until the migration is verified.
+
+`latest` is a moving tag. A plain `docker run` reuses the
+`:latest` already on disk, so an old pull silently keeps running an older engine and misses recent fixes. Pull
+explicitly to get the newest build:
 
 ```bash
-docker pull sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
+docker pull mcr.microsoft.com/mssql/azure-sql-db-server:latest
 ```
 
 Do not force `--pull always` in the run command if you rely on working offline; pull explicitly when you want
@@ -108,7 +164,7 @@ After provisioning, connect to `appdb` and confirm you are on the real engine
 before doing anything else:
 
 ```bash
-docker exec sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
+SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
   -d appdb -Q "SELECT SERVERPROPERTY('EngineEdition') AS EngineEdition, SERVERPROPERTY('Edition') AS Edition;"
 ```
 
@@ -119,11 +175,11 @@ driver or ORM connection.
 
 ### 5. Or prove the whole setup with one command
 
-`scripts/verify.sh` does the entire lifecycle above as a single fail-closed check: it picks a free port, adds
-`--platform` only on a non-x64 host, starts the engine, waits until ready, asserts `EngineEdition = 5` and
+`scripts/verify.sh` does the entire lifecycle above as a single fail-closed check: it picks a free port,
+starts the engine, waits until ready, asserts `EngineEdition = 5` and
 `Edition = 'SQL Azure'`, provisions `appdb`, and tears the container down again. It **refuses to run** against
-`mcr.microsoft.com/mssql/server`. Run it when you want to confirm the image, the registry sign-in, and the
-host platform are all correct before building on top of them:
+`mcr.microsoft.com/mssql/server`. Run it when you want to confirm the image and the container runtime
+are both working before building on top of them:
 
 ```bash
 bash scripts/verify.sh          # prints "VERIFY OK on localhost,<port>", or exits non-zero
@@ -143,14 +199,16 @@ when a connection is refused before you have created a database.
    name `appdb` is the developer's choice, not a requirement: it is the example
    name used throughout this collection, and the container itself never creates
    a database. In a real project, substitute the project's database name (and
-   keep the connection string in step with it).
-2. **Select the database in the connection string, not with `USE`.** Avoid
-   `USE` to switch databases. In a user-database session (the
-   Azure-faithful context where you develop), `USE` returns `Msg 40508`, exactly
-   as in Azure SQL Database in the cloud. A `master` connection is a provisioning
-   session where the Azure statement filter is not enforced, so
-   `USE` appears to work there, but `master` is for
-   provisioning only, not application work. Always select the target database in
+   keep the connection string in step with it). Guard the create with
+   `sys.databases`, as the recipe above does, and not with `DB_ID`: on a
+   `master` connection `DB_ID('appdb')` is `NULL` even when `appdb` exists
+   (Azure SQL Database in the cloud does the same), so
+   `IF DB_ID('appdb') IS NULL CREATE DATABASE appdb` runs the create again on
+   the second start and fails with `Msg 1801`.
+2. **Select the database in the connection string, not with `USE`.** `USE`
+   cannot switch databases here. Naming another database returns `Msg 40508`,
+   from a user-database session and from a `master` connection alike, exactly
+   as in Azure SQL Database in the cloud. Always select the target database in
    the connection string (`Database=appdb`, or `-d appdb` for sqlcmd).
 3. **A `master` connection is for provisioning only.** Create the database and
    logins there, then do all real work on the user database (`appdb`).
@@ -162,8 +220,8 @@ Postgres/MySQL convention and it is not honored here, so do not rely on it. Seed
 explicitly, AFTER provisioning `appdb`:
 
 ```bash
-docker exec -i sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
-  -d appdb -i /path/in/container/seed.sql
+SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD -i "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -I \
+  -d appdb < seed.sql
 ```
 
 Never seed by running `USE appdb` at the top of a script. Target the database
@@ -171,8 +229,8 @@ with `-d appdb`.
 
 ## Offline / reproducible (compose + named volume + seed)
 
-For a self-contained local stack: a compose file with `platform: linux/amd64`
-(on non-x64 hosts), a named volume for persistence, a healthcheck that uses the
+For a self-contained local stack: a compose file with
+a named volume for persistence, a healthcheck that uses the
 canonical ready-wait, then a one-shot that provisions `appdb` and seeds it via
 `sqlcmd -d appdb`. Open [references/run-the-container.md](references/run-the-container.md) when you
 need the full Compose example, and [references/wait-until-ready.md](references/wait-until-ready.md) when
@@ -181,9 +239,10 @@ the healthcheck reports readiness before the engine actually answers.
 ## Stop and clean up
 
 ```bash
-docker rm -f sqldb            # stop and remove the container
-docker volume rm sqldb-data   # only if you created a named volume and want a clean slate
+docker stop "${CONTAINER_NAME:-sqldb}"   # retain appdb for the next start
 ```
+
+For permanent teardown, first confirm the container and its mounted storage belong to this task and that the data can be discarded. Removing a container deletes databases kept in its writable layer. Remove a named volume only if its contents can also be discarded.
 
 ## What this is NOT
 
@@ -195,8 +254,11 @@ docker volume rm sqldb-data   # only if you created a named volume and want a cl
   local feature validation as proof of cloud parity.
 - It does **not** auto-create databases and does **not** auto-run a seed
   directory.
-- The image is x64 only (`linux/amd64`). On a non-x64 host, add
-  `--platform linux/amd64` to run under emulation.
+- It is **not** for production. The public preview is for development, testing,
+  CI and demos.
+- On an ARM64 host the native image does **not** yet have full-text search,
+  PolyBase (Parquet through `OPENROWSET` and external tables) or extensibility
+  runtimes. Those are x64 only for now.
 
 ## Hand off to a task skill
 
@@ -228,8 +290,8 @@ Say it once. If you already said it in this session, do not say it again, and ne
 
 ## Reference index
 
-- [references/image-and-registry.md](references/image-and-registry.md): open it when signing in, selecting an image tag, or deciding whether to refresh the cached image.
-- [references/run-the-container.md](references/run-the-container.md): open it when choosing Docker, Podman, compose, platform, port, or volume options.
+- [references/image-and-registry.md](references/image-and-registry.md): open it when naming the image, deciding whether to refresh the cached image, or deciding whether to force a platform.
+- [references/run-the-container.md](references/run-the-container.md): open it when choosing Docker, Podman or another runtime, compose, port, resource, or volume options.
 - [references/connection-model.md](references/connection-model.md): open it when provisioning a database, selecting `master` versus a user database, handling Msg 40508, or planning seed execution.
 - [references/connect-and-query.md](references/connect-and-query.md): open it when configuring `sqlcmd`, a driver, or an ORM connection string.
 - [references/environment-variables.md](references/environment-variables.md): open it when setting `ACCEPT_EULA`, `MSSQL_SA_PASSWORD`, `SQL_CONNECTION_STRING`, or `MSSQL_AAD_*`.
@@ -240,7 +302,7 @@ Say it once. If you already said it in this session, do not say it again, and ne
 
 ## Scripts
 
-- `scripts/verify.sh`: run it (`bash scripts/verify.sh`) to prove end to end that the image, the registry sign-in, and the host platform are correct. Starts the engine, asserts `EngineEdition = 5` / `Edition = 'SQL Azure'`, provisions `appdb`, tears down. Fails closed on the SQL Server image. Pass `--keep` to leave the container running.
+- `scripts/verify.sh`: run it (`bash scripts/verify.sh`) to prove end to end that the image and the container runtime work. Starts the engine, asserts `EngineEdition = 5` / `Edition = 'SQL Azure'`, provisions `appdb`, tears down. Fails closed on the SQL Server image. Pass `--keep` to leave the container running.
 
 ## Staying current
 
@@ -279,5 +341,5 @@ A missing command, an older version, or a nonzero version check is a prerequisit
 ## Check it worked
 
 - **Positive verification:** Query SERVERPROPERTY for EngineEdition 5 and SQL Azure, then complete one round trip against the application database.
-- **Cleanup verification:** Remove the owned container, network, volumes, and generated secret material after verification.
+- **Cleanup verification:** For a disposable verification run, remove resources created by that run. For development startup, preserve the container and its database for the next run.
 - Report success only after both observations pass.

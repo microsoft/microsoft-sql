@@ -59,10 +59,9 @@ quietly telling you:
   looking in the wrong place.
 - **`Extract`, `Import` and `Export` are refused**, real SqlPackage actions though they are:
   `Action Extract is invalid. Supported action types are: Publish, Script, DriftReport, or DeployReport.`
-- **The runner ships sqlcmd but not the deployment tool.** The action downloads `go-sqlcmd` 1.6.0
-  into the tool cache itself; nothing brings SqlPackage, and on Linux the action calls the bare
-  name on `PATH`. One step fixes it with no path override, because `~/.dotnet/tools` is already on
-  `PATH` on the hosted image: `dotnet tool install -g microsoft.sqlpackage`.
+- **Check the runner toolchain.** The [Ubuntu 22.04 hosted image](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2204-Readme.md) includes sqlcmd and SqlPackage.
+  Other images can differ. On Linux verify `sqlpackage` is on `PATH` before the action runs.
+  Install the .NET tool only if missing and add `$HOME/.dotnet/tools` to `$GITHUB_PATH` when needed.
 - **macOS runners are refused** for the dacpac and project paths:
   `This action is not supported on a Mac environment.`
 
@@ -195,7 +194,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: dotnet tool install -g microsoft.sqlpackage
+      - run: |
+          if ! command -v sqlpackage >/dev/null; then
+            dotnet tool install -g microsoft.sqlpackage
+            echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+          fi
       - uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -212,7 +215,11 @@ jobs:
     environment: production      # this changes the subject claim
     steps:
       - uses: actions/checkout@v4
-      - run: dotnet tool install -g microsoft.sqlpackage
+      - run: |
+          if ! command -v sqlpackage >/dev/null; then
+            dotnet tool install -g microsoft.sqlpackage
+            echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+          fi
       - uses: azure/login@v2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}

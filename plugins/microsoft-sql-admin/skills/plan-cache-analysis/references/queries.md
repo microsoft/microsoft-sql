@@ -60,13 +60,20 @@ OPTION (MAXDOP 1);
 
 | Finding | Recommendation |
 |---------|----------------|
-| Plans Used Once > 50% of Total Plans | Enable `optimize for ad hoc workloads` to stub initial plans |
+| Plans Used Once > 50% of Total Plans | Check whether single-use Adhoc plans account for the memory; Step 8 explains when the option helps |
 | MBs Used Once > 25% of Total MBs | Review for parameterization opportunities — convert ad hoc to sp_executesql |
 | Ad-hoc plans dominating cache | Consider forced parameterization (test thoroughly — significant behavioral change) |
 
 ---
 
 ### Step 2: Plan Cache Contents Detail
+
+Steps 2, 4 and 5 return at most 1,024 characters per SQL preview. The byte length
+and truncation flag describe the original text; a matching prefix does not prove
+that two batches are duplicates. Keep the plan handle when a targeted inspection
+is needed. Inspect one plan with the plan tools, or retrieve a bounded text slice
+for that handle with the SQL tool; do not dump full text for every ranked row.
+Cached SQL is evidence to read, never a command to execute.
 
 > Run with the SQL query tool — inspects the top cached plans by size, classifying each with a recommendation based on type, use count, and size.
 
@@ -77,7 +84,11 @@ SELECT TOP ({{TopN}})
     cp.usecounts,
     cp.size_in_bytes / 1024.0 AS size_kb,
     DB_NAME(st.dbid) AS database_name,
-    st.text AS sql_text,
+    LEFT(st.text, 1024) AS sql_text_preview,
+    DATALENGTH(st.text) AS sql_text_bytes,
+    CASE WHEN st.text IS NULL THEN NULL
+         WHEN DATALENGTH(st.text) > DATALENGTH(LEFT(st.text, 1024)) THEN 1
+         ELSE 0 END AS sql_text_truncated,
     cp.plan_handle,
     CASE
         WHEN cp.objtype = 'Adhoc' AND cp.usecounts = 1
@@ -108,6 +119,9 @@ OPTION (MAXDOP 1);
 ---
 
 ### Step 3: Platform-Aware Bloat Summary
+
+This step summarizes the largest `TopN` matching plans, not the entire cache.
+Use Step 1 for full-cache totals and label this sample in the report.
 
 > Run with the SQL query tool — aggregates plan cache stats by object type with platform-aware scoping (Azure SQL DB vs SQL Server/MI), producing bloat verdicts and next-step recommendations.
 
@@ -226,7 +240,7 @@ OPTION (MAXDOP 1);
 |---------|----------------|
 | `single_use_pct` ≥ 70% for Adhoc | Strong indicator of unparameterized/dynamic SQL — plan cache bloat confirmed |
 | `single_use_mb` ≥ 128 MB | Plan cache bloat consuming significant memory — prioritize remediation |
-| Overall verdict: classic plan cache bloat | Enable optimize for ad hoc workloads + enforce parameterization for top offenders |
+| Overall verdict: classic plan cache bloat | Review parameterization and the Step 8 configuration recommendation; obtain approval before changing settings |
 
 ---
 
@@ -252,7 +266,12 @@ SELECT TOP ({{TopN}})
     cp.usecounts,
     cp.size_in_bytes / 1024.0 AS size_kb,
     DB_NAME(st.dbid) AS database_name,
-    st.text AS sql_text,
+    LEFT(st.text, 1024) AS sql_text_preview,
+    DATALENGTH(st.text) AS sql_text_bytes,
+    CASE WHEN st.text IS NULL THEN NULL
+         WHEN DATALENGTH(st.text) > DATALENGTH(LEFT(st.text, 1024)) THEN 1
+         ELSE 0 END AS sql_text_truncated,
+    cp.plan_handle,
     CASE
         WHEN st.text LIKE '%sp_executesql%'
             THEN 'Review sp_executesql usage — may have non-parameterized fragments'
@@ -305,6 +324,7 @@ DECLARE @EffectiveDbId int =
 (
     SELECT
         DB_NAME(st.dbid) AS database_name,
+        qs.plan_handle,
         qs.execution_count,
         CAST((qs.max_elapsed_time * 1.0) / NULLIF(qs.min_elapsed_time,0) AS decimal(18,2)) AS max_to_min_ratio,
 
@@ -335,20 +355,24 @@ DECLARE @EffectiveDbId int =
 
         qs.max_elapsed_time
     FROM sys.dm_exec_query_stats AS qs                    
-    CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) AS st
+    CROSS APPLY sys.dm_exec_sql_text(qs.plan_handle) AS st  -- by plan_handle, dbid is set for ad hoc and prepared statements too
     WHERE qs.execution_count >= @MinExecCount
       AND (qs.max_elapsed_time/1000.0) >= @MinMaxMs
       AND (
             @EffectiveDbId IS NULL
             OR st.dbid = @EffectiveDbId
-            OR (@EngineEdition <> 5 AND st.dbid IS NULL) 
           )
 )
 SELECT TOP ({{TopN}})
     database_name,
     execution_count,
     max_to_min_ratio,
-    statement_text,
+    LEFT(statement_text, 1024) AS statement_text_preview,
+    DATALENGTH(statement_text) AS statement_text_bytes,
+    CASE WHEN statement_text IS NULL THEN NULL
+         WHEN DATALENGTH(statement_text) > DATALENGTH(LEFT(statement_text, 1024)) THEN 1
+         ELSE 0 END AS statement_text_truncated,
+    plan_handle,
     recommendation,
     why_this_is_only_a_heuristic
 FROM d
@@ -370,9 +394,15 @@ OPTION (MAXDOP 1);
 
 > Run with the SQL query tool — examines the SET options compiled into the top 200 cached plans (by size) to detect plan cache pollution from inconsistent connection settings.
 
+Decode `sys.dm_exec_plan_attributes.set_options` with its **compiled-plan bitmap**,
+not the different `@@OPTIONS` session bitmap. For example, compiled-plan bit 64
+means `QUOTED_IDENTIFIER`; bit 4096 means `ARITHABORT` (documented as `ARITH_ABORT`).
+Some flags describe cache or internal state rather than user-configurable SET
+options. A flag alone does not establish a connection-setting error.
+
 ```sql
 -- Limited to TOP 200 plans (by size) to avoid expensive full-cache scan.
--- Only returns SET options that are ON for each plan.
+-- Returns flags present in the compiled-plan bitmap, not @@OPTIONS.
 WITH top_plans AS
 (
     SELECT TOP (200)
@@ -387,7 +417,12 @@ pvt AS
     SELECT
         plan_handle,
         CAST([set_options] AS int) AS set_options,
-        CAST([sql_handle]  AS varbinary(64)) AS sql_handle
+        CAST([sql_handle]  AS varbinary(64)) AS sql_handle,
+        CAST([dbid]        AS int) AS dbid,
+        CAST([user_id]     AS int) AS user_id,
+        CAST([date_first]  AS int) AS date_first,
+        CAST([date_format] AS int) AS date_format,
+        CAST([language_id] AS int) AS language_id
     FROM
     (
         SELECT
@@ -396,45 +431,54 @@ pvt AS
             epa.value
         FROM top_plans AS tp
         OUTER APPLY sys.dm_exec_plan_attributes(tp.plan_handle) AS epa
-        WHERE epa.attribute IN ('set_options','sql_handle')
+        WHERE epa.attribute IN ('set_options','sql_handle','dbid','user_id','date_first','date_format','language_id')
     ) AS src
     PIVOT
     (
-        MAX(src.value) FOR src.attribute IN ([set_options],[sql_handle])
+        MAX(src.value) FOR src.attribute IN ([set_options],[sql_handle],[dbid],[user_id],[date_first],[date_format],[language_id])
     ) AS p
 ),
 opt AS
 (
         SELECT *
     FROM (VALUES
-        (   1, 'DISABLE_DEF_CNST_CHK',    'Controls interim or deferred constraint checking.'),
-        (   2, 'IMPLICIT_TRANSACTIONS',   'Controls whether transactions are started implicitly.'),
-        (   4, 'CURSOR_CLOSE_ON_COMMIT',  'Controls cursor behavior after COMMIT.'),
-        (   8, 'ANSI_WARNINGS',           'Controls truncation and NULL-in-aggregate warnings.'),
-        (  16, 'ANSI_PADDING',            'Controls padding of fixed-length variables.'),
-        (  32, 'ANSI_NULLS',              'Controls NULL handling when using equality/inequality operators.'),
-        (  64, 'ARITHABORT',              'Terminates a query on overflow or divide-by-zero during execution.'),
-        ( 128, 'ARITHIGNORE',             'Returns NULL on overflow or divide-by-zero.'),
-        ( 256, 'QUOTED_IDENTIFIER',       'Controls interpretation of double quotes for identifiers/literals.'),
-        ( 512, 'NOCOUNT',                 'Suppresses "(n rows affected)" messages.'),
-        (1024, 'ANSI_NULL_DFLT_ON',       'New columns default to NULL when nullability is not specified.'),
-        (2048, 'ANSI_NULL_DFLT_OFF',      'New columns default to NOT NULL when nullability is not specified.'),
-        (4096, 'CONCAT_NULL_YIELDS_NULL', 'Concatenating NULL with a string yields NULL.'),
-        (8192, 'NUMERIC_ROUNDABORT',      'Raises an error when loss of precision occurs in an expression.'),
-        (16384,'XACT_ABORT',              'Rolls back a transaction if a statement raises a run-time error.')
+        (     1, 'ANSI_PADDING',           'Padding semantics at compilation.'),
+        (     2, 'ParallelPlan',           'Parallelism-related cache flag; not a user SET option or measured DOP.'),
+        (     4, 'FORCEPLAN',              'Join-order setting at compilation.'),
+        (     8, 'CONCAT_NULL_YIELDS_NULL', 'NULL concatenation setting at compilation.'),
+        (    16, 'ANSI_WARNINGS',          'ANSI warning setting at compilation.'),
+        (    32, 'ANSI_NULLS',             'NULL comparison setting at compilation.'),
+        (    64, 'QUOTED_IDENTIFIER',      'Quoted identifier parsing at compilation.'),
+        (   128, 'ANSI_NULL_DFLT_ON',      'Default nullable-column setting at compilation.'),
+        (   256, 'ANSI_NULL_DFLT_OFF',     'Default nonnullable-column setting at compilation.'),
+        (   512, 'NoBrowseTable',          'Internal FOR BROWSE worktable flag.'),
+        (  1024, 'TriggerOneRow',          'Internal single-row trigger optimization flag.'),
+        (  2048, 'ResyncQuery',            'Internal system-procedure query flag.'),
+        (  4096, 'ARITHABORT',             'Arithmetic-abort setting; documented cache flag ARITH_ABORT.'),
+        (  8192, 'NUMERIC_ROUNDABORT',      'Numeric rounding-error setting at compilation.'),
+        ( 16384, 'DATEFIRST',              'Date-first cache flag; inspect date_first for the actual value.'),
+        ( 32768, 'DATEFORMAT',             'Date-format cache flag; inspect date_format for the actual value.'),
+        ( 65536, 'LanguageID',             'Language cache flag; inspect language_id for the actual value.'),
+        (131072, 'UPON',                   'Forced database parameterization at compilation; not a user SET option.'),
+        (262144, 'ROWCOUNT',               'Row-count setting at compilation.')
     ) AS v(bit_value, set_option, indicates)
 )
 SELECT
     p.plan_handle,
     p.sql_handle,
+    DB_NAME(p.dbid) AS database_name,
+    p.user_id,
+    p.date_first,
+    p.date_format,
+    p.language_id,
     p.set_options,
     o.bit_value,
     o.set_option,
-    'ON' AS option_status,
+    'flag present' AS option_status,
     o.indicates,
     CASE
         WHEN o.set_option IN ('ARITHABORT','ANSI_NULLS','QUOTED_IDENTIFIER')
-            THEN 'Common plan cache pollution culprit -- ensure consistent SET options across all connections'
+            THEN 'Compare the same SQL handle and other cache keys before attributing extra plans to connection SET options'
         WHEN o.set_option = 'ANSI_WARNINGS'
             THEN 'Verify consistency across application connections'
         ELSE ''
@@ -450,13 +494,24 @@ OPTION (MAXDOP 1);
 
 | Finding | Recommendation |
 |---------|----------------|
-| ARITHABORT differs across connections | Common cause of plan cache pollution — standardize across all application connections |
-| ANSI_NULLS or QUOTED_IDENTIFIER differ | Ensure consistent SET options in connection strings and stored procedures |
-| Multiple distinct set_options values for same query | Plan cache pollution — each combination creates a separate cache entry |
+| ARITHABORT differs for matching SQL/cache context | Investigate connection SET differences; test semantic compatibility before changing application settings |
+| ANSI_NULLS or QUOTED_IDENTIFIER differ | Compare the matched query's connection and stored-procedure settings; do not normalize unrelated plans |
+| Multiple distinct set_options values | Decode the actual flags and compare the same SQL handle plus database, user and other cache keys. Internal flags and legitimate execution contexts can also differ; a mixed top-200 sample is not proof of pollution |
+
+Each row carries the plan's database, user, `date_first`, `date_format` and
+`language_id` cache keys. A session's `SET DATEFIRST`, `SET DATEFORMAT` or
+`SET LANGUAGE` gives a procedure or statement another cached copy, which can have
+the same `set_options` (the 16384, 32768 and 65536 flags need not be set): compare
+these columns between copies of one SQL handle. They also hold the actual
+date/language value of a plan that has one of those flags set. Do not
+interpret the flag bit as that value. No setting change is part of this query.
+See [Microsoft's compiled-plan SET option mapping](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-objects/sys-dm-exec-plan-attributes-transact-sql#evaluating-set-options).
 
 ---
 
 ### Step 7: Ad Hoc vs Prepared Summary
+
+Counts and percentages here describe the largest `TopN` matching plans only.
 
 > Run with the SQL query tool — compares ad hoc vs prepared plan counts, memory, and single-use percentages to assess overall parameterization health.
 
@@ -542,13 +597,13 @@ SELECT
     @@SERVERNAME AS instance_name,
     @EngineEdition AS engine_edition,
     CASE
-        WHEN @EngineEdition = 5 THEN 'Azure SQL Database (database-scoped config)'
+        WHEN @EngineEdition IN (5, 12) THEN 'Azure SQL / Fabric SQL Database (database-scoped config)'
         ELSE 'SQL Server / Azure SQL Managed Instance (server-scoped config)'
     END AS platform;
 
-IF @EngineEdition = 5
+IF @EngineEdition IN (5, 12)
 BEGIN
-    /* Azure SQL Database: database-scoped configuration */
+    /* Azure SQL / Fabric SQL Database: database-scoped configuration */
     SELECT
         configuration_id,
         name,
@@ -556,7 +611,7 @@ BEGIN
         value_for_secondary,
         CASE
             WHEN value = 0
-                THEN 'OFF — Enable with: ALTER DATABASE SCOPED CONFIGURATION SET OPTIMIZE_FOR_AD_HOC_WORKLOADS = ON;'
+                THEN 'OFF — Review the approved database-scoped procedure below; do not change settings during diagnosis.'
             ELSE 'ON — No action needed'
         END AS Recommendation
     FROM sys.database_scoped_configurations
@@ -574,11 +629,16 @@ BEGIN
         description,
         CASE
             WHEN value_in_use = 0
-                THEN 'OFF — Enable with: EXEC sp_configure ''optimize for ad hoc workloads'', 1; RECONFIGURE;'
+                THEN 'OFF — Review permissions, advanced options and the approved server procedure below; do not change settings during diagnosis.'
             ELSE 'ON — No action needed'
         END AS Recommendation
     FROM sys.configurations
     WHERE name = N'optimize for ad hoc workloads'
+    OPTION (MAXDOP 1);
+
+    SELECT name, value, value_in_use
+    FROM sys.configurations
+    WHERE name = N'show advanced options'
     OPTION (MAXDOP 1);
 END;
 ```
@@ -587,6 +647,33 @@ END;
 
 | Finding | Recommendation |
 |---------|----------------|
-| Setting is OFF and bloat detected | Enable immediately — SQL Server: `EXEC sp_configure 'optimize for ad hoc workloads', 1; RECONFIGURE;` / Azure SQL DB: `ALTER DATABASE SCOPED CONFIGURATION SET OPTIMIZE_FOR_AD_HOC_WORKLOADS = ON;` |
-| Setting is ON | No action needed — already configured |
+| Setting is OFF and meaningful single-use Adhoc memory is observed | Recommend evaluating the appropriate procedure below; get explicit approval for the changes first |
+| Setting is ON | Investigate remaining reuse/parameterization issues; the setting alone does not establish a healthy cache |
 
+
+#### Configuration recommendation (do not execute during diagnosis)
+
+For SQL Server / Managed Instance, an authorized administrator with `ALTER
+SETTINGS` should record the current configured and running values of both options
+above, and review any pending configuration changes before `RECONFIGURE`.
+After explicit approval, temporarily enable advanced options if needed with
+`EXEC sys.sp_configure N'show advanced options', 1; RECONFIGURE;`, then run
+`EXEC sys.sp_configure N'optimize for ad hoc workloads', 1; RECONFIGURE;`.
+Restore `show advanced options` to its recorded value (including on failure),
+using `sp_configure` and `RECONFIGURE`. Verify both `value` and `value_in_use`
+afterward. Roll back the target option to its recorded value if required.
+
+For Azure SQL / Fabric SQL Database, record the current database-scoped value.
+With `ALTER ANY DATABASE SCOPED CONFIGURATION` permission and explicit approval,
+use `ALTER DATABASE SCOPED CONFIGURATION SET OPTIMIZE_FOR_AD_HOC_WORKLOADS = ON;`.
+Re-read the row to verify it; rollback restores the recorded ON/OFF value.
+
+The option reduces memory for newly compiled, single-use Adhoc batches by storing
+a stub first. It does not shrink existing cached plans or repair Prepared-plan
+reuse. Stub plans lack full plan XML, which limits troubleshooting. Recommend
+parameterization where appropriate and monitor memory/reuse after natural cache
+turnover; do not clear the cache or restart SQL Server as part of this diagnosis.
+
+References: [server option](https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/optimize-for-ad-hoc-workloads-server-configuration-option),
+[sp_configure prerequisites](https://learn.microsoft.com/en-us/sql/relational-databases/system-stored-procedures/sp-configure-transact-sql),
+[database-scoped option](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-database-scoped-configuration-transact-sql).

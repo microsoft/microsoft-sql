@@ -2,10 +2,12 @@
 
 Per-stack skeletons wired to the Azure SQL Database container. Every snippet assumes the
 container is running and **appdb is already provisioned on a master connection** (see the
-canonical start recipe in SKILL.md). Apps read `SQL_CONNECTION_STRING`; ORMs that need a URL
-also read `DATABASE_URL`. Image is
-`sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest` (NOT the
-`mcr.microsoft.com/mssql/server` SQL Server image). On a non-x64 host add `platform: linux/amd64`.
+canonical start recipe in SKILL.md). Most apps read `SQL_CONNECTION_STRING`. Prisma uses `DATABASE_URL` and the FastAPI example uses four ODBC settings. Image is
+`mcr.microsoft.com/mssql/azure-sql-db-server:latest` (NOT the
+`mcr.microsoft.com/mssql/server` SQL Server image). The image is public on Microsoft Container
+Registry. There is nothing to sign up for and no `docker login`. It has native `linux/amd64` and
+`linux/arm64` variants and the container runtime picks the one that matches the host, so do not
+write a `platform:` line.
 
 ## Contents
 
@@ -28,7 +30,7 @@ unrelated container by a fixed name. For the same idempotent `appdb` operation:
 "$TIMEOUT_BIN" --kill-after=1 "$PROVISION_TIMEOUT_SECONDS" docker exec "$CONTAINER_ID" sh -c \
   'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" exec /opt/mssql-tools18/bin/sqlcmd "$@"' sh \
   -S localhost -U sa -d master -C -b -l 2 -t "$PROVISION_TIMEOUT_SECONDS" \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;"
+  -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
 ```
 
 ## Shared: compose service
@@ -38,9 +40,7 @@ unrelated container by a fixed name. For the same idempotent `appdb` operation:
 ```yaml
 services:
   sqldb:
-    image: sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-    # On a non-x64 host, uncomment:
-    # platform: linux/amd64
+    image: mcr.microsoft.com/mssql/azure-sql-db-server:latest
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD}"
@@ -52,17 +52,18 @@ services:
       timeout: 5s
       retries: 30
   provision:
-    image: sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-    # platform: linux/amd64
+    image: mcr.microsoft.com/mssql/azure-sql-db-server:latest
     depends_on:
       sqldb:
         condition: service_healthy
     environment:
       MSSQL_SA_PASSWORD: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD}"
     entrypoint: ["/bin/bash", "-c"]
-    command: >
-      SQLCMDPASSWORD="$$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S sqldb -U sa -C -b
-      -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;"
+    # One list item. Compose splits a plain string into words, and bash -c runs only the first one.
+    command:
+      - >
+        SQLCMDPASSWORD="$$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -S sqldb -U sa -C -b
+        -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
 ```
 
 Connection string the app consumes (host side, using the selected `HOST_PORT`):
@@ -109,26 +110,45 @@ For the migration workflow in depth, see the **azuresql-db-schema-migration** sk
 
 ## FastAPI (SQLAlchemy / pyodbc)
 
-`.env`:
+Install `sqlalchemy`, `pyodbc`, `python-dotenv` and Microsoft ODBC Driver 18 for SQL Server.
+This example reads four settings instead of `SQL_CONNECTION_STRING`. Set them in the process
+environment or in a gitignored `.env` next to `db.py`. Replace both placeholders with the
+actual published port and local fixture password. These are literal values. Escape embedded
+single quotes and backslashes in a single-quoted `.env` value.
 
-```
-SQL_CONNECTION_STRING=Server=localhost,<HOST_PORT>;Database=appdb;User Id=sa;Password=<MSSQL_SA_PASSWORD>;TrustServerCertificate=true
+```dotenv
+SQL_SERVER=127.0.0.1,<HOST_PORT>
+SQL_DATABASE=appdb
+SQL_USER=sa
+SQL_PASSWORD='<MSSQL_SA_PASSWORD>'
 ```
 
 Provision appdb on master before the app connects (see
 [Provision appdb first](#provision-appdb-first-every-stack-below-assumes-this-has-run)).
+Use a least-privilege database user for application access once provisioned.
 
-`db.py`: build a SQLAlchemy URL from the canonical string via pyodbc.
+`db.py` builds the ODBC string and trusts the local development certificate. Existing
+environment settings take precedence over `.env`.
 
 ```python
 import os, urllib.parse
+from pathlib import Path
+from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 
-raw = os.environ["SQL_CONNECTION_STRING"]
-# Hand the ODBC string straight to the driver; SQLAlchemy passes it through.
-url = "mssql+pyodbc:///?odbc_connect=" + urllib.parse.quote_plus(
-    raw + ";Driver={ODBC Driver 18 for SQL Server}"
+load_dotenv(Path(__file__).with_name(".env"), interpolate=False)
+
+def odbc_value(key):
+    return "{" + os.environ[key].replace("}", "}}") + "}"
+
+odbc = (
+    "Driver={ODBC Driver 18 for SQL Server};"
+    f"Server={odbc_value('SQL_SERVER')};Database={odbc_value('SQL_DATABASE')};"
+    f"Uid={odbc_value('SQL_USER')};Pwd={odbc_value('SQL_PASSWORD')};"
+    "Encrypt=yes;TrustServerCertificate=yes"
 )
+# SQLAlchemy passes the ODBC string through to the driver.
+url = "mssql+pyodbc:///?odbc_connect=" + urllib.parse.quote_plus(odbc)
 engine = create_engine(url, pool_pre_ping=True)
 
 def get_widget(name: str):

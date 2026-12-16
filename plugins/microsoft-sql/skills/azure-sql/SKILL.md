@@ -113,6 +113,7 @@ Every name below is a directory in this catalog. Nothing routes at a name that d
 | Start from a ready-made local development environment with a database in it | `dev-container-templates` |
 | Driver choice, connection string, encryption, retry, pool sizing | `connect-to-azure-sql` |
 | The same for one language | `connect-from-dotnet`, `connect-from-python`, `connect-from-typescript-and-node` |
+| Upgrade Microsoft.Data.SqlClient or migrate from System.Data.SqlClient | `dotnet-sqlclient-upgrade` |
 | A connection already failed and there is an error number to read | `connectivity-troubleshoot` |
 | Passwordless connection, managed identity, a database user for an application identity | `entra-id-auth` |
 

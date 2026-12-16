@@ -60,8 +60,10 @@ SELECT
     SERVERPROPERTY('ProductVersion')               AS [Product Version];
 ```
 
-- **Azure SQL Database / Fabric SQL DB** (Engine Edition 5, 11, or 12) → Use the **Azure SQL variant** for Query 1
+- **Azure SQL Database / Fabric SQL DB** (Engine Edition 5 or 12) → Use the **Azure SQL variant** for Query 1
 - **SQL Server / Managed Instance** (Engine Edition 1-4 or 8) → Use the **SQL Server variant** for Query 1
+- Edition 11 identifies serverless/analytics endpoints, not Fabric SQL database.
+  Those endpoints are outside this workflow; verify product support before proceeding.
 
 Queries 2 and 3 are platform-universal and used on all platforms.
 
@@ -188,9 +190,10 @@ INNER JOIN sys.query_store_wait_stats ws
     ON p.plan_id = ws.plan_id
 INNER JOIN sys.query_store_runtime_stats_interval rsi
     ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-WHERE rsi.start_time >= DATEADD(MINUTE, -60, GETUTCDATE())
+-- Include overlapping Query Store intervals. Aggregates may include earlier executions.
+WHERE rsi.end_time > DATEADD(MINUTE, -60, GETUTCDATE())
   AND q.is_internal_query = 0
-GROUP BY q.query_id, ws.wait_category_desc
+GROUP BY q.query_id, q.query_hash, ws.wait_category_desc
 ORDER BY [Total Wait Time (ms)] DESC;
 ```
 

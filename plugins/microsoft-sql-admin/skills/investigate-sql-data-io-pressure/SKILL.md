@@ -47,8 +47,9 @@ argument-hint: "[TopN] [DataIoThreshold] [ConfirmLookbackMinutes] [HistoryLookba
 
 ## Investigation Workflow
 
-Execute all steps in order. Steps 2 and 6 target live sessions — run them while data IO
-pressure is active. Steps 3–5 cover historical or cumulative data and can be run at any time.
+Execute the steps in order. Steps 2 and 6 target live sessions: they show only what is running at
+that instant, so run them while data IO pressure is active (Step 1 says when to skip them).
+Steps 3–5 and 6b cover historical or cumulative data and can be run at any time.
 
 ---
 
@@ -68,13 +69,13 @@ the appropriate DMV to confirm sustained **data IO** pressure.
 
 > **Query:** See [references/queries.md#step-1-detect-platform-and-confirm-data-io-pressure](references/queries.md#step-1-detect-platform-and-confirm-data-io-pressure)
 
-**Interpret:** Azure SQL: `avg_data_io_percent >= threshold` = confirmed. On-prem: wait stats are **cumulative since restart** — combine with Step 4 file latency. `pending_io_count > 50` = active IO queued now.
+**Interpret:** Azure SQL: `avg_data_io_percent >= threshold` = confirmed. On-prem: wait stats are **cumulative since restart** — combine with Step 4 file latency. `pending_io_count > 50` = active IO queued now. On a SQL Server that hosts several databases the wait share is server-wide: a low share does not clear this database. For one database, go by its files (Step 4) and its statements (Steps 3 and 3b).
 
 | Assessment | Action |
 |------------|--------|
 | Data IO pressure confirmed | Proceed to Step 2 — identify active offenders |
 | Intermittent spikes | Steps 2–3 to catch offenders; Step 4 for persistent latency |
-| No sustained pressure | Skip Steps 2/6. Step 3 for history, Step 4 for baseline |
+| No sustained pressure | Skip Steps 2/6. Steps 3 and 3b for history, Step 4 for baseline, Step 6b for scan patterns in stored plans |
 | `is_unsupported_dw = 1` | **Stop** — this skill does not apply to Azure Synapse (edition 6) or Synapse serverless / Fabric Warehouse (edition 11). Fabric SQL Database (edition 12) is supported. |
 
 ---
@@ -86,7 +87,7 @@ or generating high physical reads, along with their SQL text and execution plans
 
 > **Query:** See [references/queries.md#step-2-real-time-data-io-consumers--active-requests-with-sql-text-and-plans](references/queries.md#step-2-real-time-data-io-consumers--active-requests-with-sql-text-and-plans)
 
-**Interpret:** `PAGEIOLATCH_SH/EX` = waiting for data pages from disk. `physical_reads_per_sec` = sustained storage pressure rate. `wait_resource` (e.g., `5:1:12345`) shows the specific page. No rows = no active pressure — proceed to Step 3.
+**Interpret:** `PAGEIOLATCH_SH/EX` = waiting for data pages from disk. `physical_reads_per_sec` = sustained storage pressure rate. `wait_resource` (e.g., `5:1:12345`) shows the specific page. No rows = nothing is reading from disk at this instant (a session idle between calls does not show) — proceed to Step 3. The view is server-wide: `database_name` tells this database's requests from others on the same server.
 
 | Finding | Recommendation |
 |---------|----------------|
@@ -115,8 +116,23 @@ on instances with large plan caches. After identifying the top offenders, use
 |---------|----------------|
 | `physical_reads_per_exec` > 1000 | Add covering indexes, reduce scan width, or scale memory |
 | `logical_reads_per_exec` > 100K | Scan-heavy — review for missing indexes or non-sargable predicates |
-| `max_physical_reads` >> average | Parameter sensitivity — investigate plan regression |
-| No rows returned | Lower `MinTotalPhysicalReads` or expand `HistoryLookbackHours` |
+| `max_physical_reads` >> average | Most often a cold cache: the first execution after a restart, or after the database came online, read from disk and later ones found the pages in memory. Suspect parameter sensitivity only if `last_physical_reads` is high too or Step 3b shows more than one plan |
+| No rows returned | The plan cache may hold nothing for this database (restart, database brought online, eviction on a small server): run Step 3b. Otherwise lower `MinTotalPhysicalReads` and `MinExecutionCount`, or expand `HistoryLookbackHours` |
+
+---
+
+#### Step 3b: Historical Data IO Consumers — Query Store
+
+> Execute with the SQL query tool when Query Store is on for the database. The plan cache is emptied
+by a restart, by the database going offline or switching between read-only and read-write, and by
+eviction on a small server; Query Store keeps the history through all of these, so it is the better
+source whenever Step 3 returns little.
+
+> **Query:** See [references/queries.md#step-3b-historical-data-io-consumers--query-store](references/queries.md#step-3b-historical-data-io-consumers--query-store)
+
+**Interpret:** Rank by `total_physical_reads` (average × executions). The average or the worst single
+execution alone points at a statement that ran twice, not at the one generating the traffic. Reads are
+8 KB pages. `plan_count > 1` for one query is where to look for a plan change.
 
 ---
 
@@ -131,7 +147,7 @@ typically indicate the database is approaching or hitting its data IO governance
 
 > **Query:** See [references/queries.md#step-4-data-file-latency](references/queries.md#step-4-data-file-latency)
 
-**Interpret:** `avg_read_latency_ms > 20` = slow data reads (on-prem: disk bottleneck; Azure: approaching IOPS limit). Values are **cumulative since restart** — focus on ratios, not absolutes.
+**Interpret:** `avg_read_latency_ms > 20` = slow data reads (on-prem: disk bottleneck; Azure: approaching IOPS limit). Values are **cumulative since the database was last brought online** (server restart, offline/online, a switch between read-only and read-write, auto-close), which can be later than the server restart — focus on ratios, not absolutes. To say which data file carries the read traffic, compare `total_mb_read` and `num_of_reads`; file size and stall time do not show it.
 
 | Finding | Recommendation |
 |---------|----------------|
@@ -180,21 +196,30 @@ may not reflect the same pressure patterns as on-premises.
 ### Step 6: Data IO Anti-Pattern Detection — Scan-Heavy Queries
 
 > Execute with the SQL query tool. Inspects execution plan XML of the **top active data IO consumers**
-for table scans and clustered index scans — the two patterns that most directly amplify data IO
-by reading entire tables from disk.
+for table scans, clustered index scans, nonclustered index scans and plan-affecting conversions
+on columns — the patterns that most directly amplify data IO by reading whole tables or indexes from disk.
 
-> This step targets only the top offenders from Step 2 to minimize overhead.
+> This step targets only the top offenders from Step 2 to minimize overhead. It sees only requests
+running at that instant: when it returns no rows, run Step 6b before concluding anything.
 
 > **Query:** See [references/queries.md#step-6-data-io-anti-pattern-detection--scan-heavy-queries](references/queries.md#step-6-data-io-anti-pattern-detection--scan-heavy-queries)
 
-**Interpret:** `has_table_scan = 1` = full heap scan. `has_clustered_index_scan = 1` = full CI scan. Both with high physical reads = primary optimization targets.
+#### Step 6b: The Same Check on Stored Plans (Query Store)
+
+> Execute with the SQL query tool when Query Store is on. Applies the Step 6 checks to the stored plans
+of up to five plans with the most physical reads. Report this limit when describing coverage.
+
+> **Query:** See [references/queries.md#step-6b-the-same-check-on-stored-plans-query-store](references/queries.md#step-6b-the-same-check-on-stored-plans-query-store)
+
+**Interpret:** The scan flags identify scan operators. Check rows read and predicates to confirm their impact. `has_seek_plan_warning = 1` means `convert_issue` is `Seek Plan`. Match `convert_expression` to the predicate and index before recommending a rewrite. A cardinality estimate warning alone does not establish a lost seek.
 
 | Pattern | Recommendation |
 |---------|----------------|
 | Table scan on large table | Create clustered index or nonclustered index on filter/join columns |
 | Clustered index scan | Add covering nonclustered index with INCLUDE columns |
-| Scan with low selectivity predicate | Functions on columns or implicit conversions prevent seeks |
-| No anti-patterns detected | Data IO may be legitimate — focus on buffer pool and storage tier |
+| Scan with a low-selectivity predicate | A scan may be appropriate when many rows qualify. Compare rows read with rows returned |
+| `has_index_scan` with `has_seek_plan_warning` | Check that the conversion affects the scanned key. For `CONVERT_IMPLICIT`, align parameter and column types. For an explicit cast on the column, consider rewriting the predicate. Verify the resulting plan and physical reads. |
+| No anti-patterns detected in Step 6 and Step 6b | Data IO may be legitimate — focus on buffer pool and storage tier |
 
 ---
 

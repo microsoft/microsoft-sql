@@ -1,6 +1,6 @@
 # Microsoft SQL for Visual Studio Code
 
-`microsoft-sql-vscode` · Version 1.0.0
+`microsoft-sql-vscode` · Version 1.1.0
 
 Build and manage Azure SQL Database applications in Visual Studio Code with the MSSQL extension, including connections, schema and ORM workflows, deployment, diagnostics, security, data movement, recovery, T-SQL, vector search, and database projects. Data API Builder configuration guidance is excluded where it would duplicate tools provided by the extension; hosting Data API Builder in Azure and connecting remote MCP clients are included.
 
@@ -13,10 +13,10 @@ is published in [`microsoft/microsoft-sql`](https://github.com/microsoft/microso
 | --- | --- |
 | `azure-functions-sql-bindings` | Use when wiring Azure Functions to Azure SQL Database: a serverless CRUD API with SQL input or output bindings, SqlTrigger on row changes, a SQL trigger that never fires, an output binding that updated instead of inserting. |
 | `bulk-load-and-bulk-copy` | Use when loading a large file or many rows into an Azure SQL Database table fast. |
-| `connect-from-dotnet` | Use when connecting a .NET app to Azure SQL Database with Microsoft.Data.SqlClient. |
-| `connect-from-python` | Use when connecting Python to Azure SQL Database: mssql-python or pyodbc, the ODBC driver, 'data source name not found', driver missing in a container image, Entra tokens. |
+| `connect-from-dotnet` | Connect a .NET app to Azure SQL Database with Microsoft.Data.SqlClient. |
+| `connect-from-python` | Connect a Python app to Azure SQL Database with mssql-python or pyodbc. |
 | `connect-from-typescript-and-node` | Use when connecting Node.js or TypeScript to Azure SQL Database with mssql. |
-| `connect-to-azure-sql` | Use when connecting an app to Azure SQL Database: which driver, what goes in the connection string, retry, a first connection that fails then works (40613), certificate errors or TrustServerCertificate. |
+| `connect-to-azure-sql` | Use when connecting an app to Azure SQL Database: driver choice, JDBC, Go, native ODBC, OLE DB or PHP connection issues, certificate errors, pooling, or retry after 40613. |
 | `dab-mcp-endpoint` | Use when connecting an AI agent to a hosted Data API builder MCP endpoint, writing its server description, making its tools read-only, or diagnosing role, tool, permission or session failures. |
 | `deploy-app-to-azure` | Use when deploying an app and its Azure SQL Database with azd. |
 | `deploy-dab-to-azure` | Use when deploying Data API builder to Azure Container Apps, or a deployed DAB app shows identity, health (403), host (MCP 403), scaling or startup failures. |
@@ -44,14 +44,14 @@ is published in [`microsoft/microsoft-sql`](https://github.com/microsoft/microso
 | `t-sql-json-and-openjson` | Use when storing, querying or reviewing JSON in Azure SQL Database. |
 | `t-sql-upserts-merge` | Use when writing or reviewing an upsert or MERGE for Azure SQL Database. |
 | `vector-search-azure-sql` | Use when writing, reviewing or debugging vector search on Azure SQL Database. |
-| `authentication-diagnostics` | Use when a login fails (18456, 'Login failed for user'), a user can't open a database, a permission is denied, or an Entra or managed identity login fails. |
+| `authentication-diagnostics` | Review server logins, database users, roles and authentication settings for security risks, or diagnose login failures (18456, 'Login failed for user'), denied database access or permissions, and Entra or managed identity sign-in failures. |
 | `check-live-blocking` | Use when queries hang right now: who is blocking, the head blocker, why a blocking DMV looks empty. |
 | `connectivity-troubleshoot` | Use when a client can't connect or gets a connection error (timeout, 53/10060/10061, SQLSTATE 08001, TLS, firewall 'IP not allowed', 4060). |
 | `create-xe-session` | Use when the user wants an Extended Events session to capture slow queries, deadlocks or blocking over hours or days, or an XE ring buffer stays empty. |
 | `deadlock-analysis-azuresql` | Use when the user asks about deadlocks, deadlock history or prevention on Azure SQL Database or Fabric SQL Database. |
 | `investigate-sql-cpu-pressure` | Use when CPU is high on SQL Server or Azure SQL (alerts, throttling, SOS_SCHEDULER_YIELD waits) and the user wants the queries responsible. |
 | `investigate-sql-data-io-pressure` | Use when data-file reads are slow or heavy: PAGEIOLATCH waits, high read latency, many physical reads, Azure SQL data IO throttling. |
-| `investigate-sql-log-io-pressure` | Use when commits are slow or log writes lag: WRITELOG waits, high log write percent, log throughput throttling, too many VLFs. |
+| `investigate-sql-log-io-pressure` | Investigate slow commits, WRITELOG waits, log throughput limits, growing or full transaction logs, truncation holdups and excessive VLFs. |
 | `investigate-sql-memory-issues` | Use when queries wait on memory grants (RESOURCE_SEMAPHORE), spill to tempdb, hit out-of-memory errors (701, 802, 8645), or PLE drops. |
 | `resource-usage-sqlserver` | Use when many queries time out under load, or SQL Server or Azure SQL is slow overall and it's unclear whether CPU, memory, IO, TempDB or disk is the cause. |
 | `slow-query-investigation` | Use when one specific query got slow, changed plans, or swings from seconds to minutes with the same parameters. |

@@ -1,6 +1,6 @@
 ---
 name: investigate-sql-log-io-pressure
-description: "Use when commits are slow or log writes lag: WRITELOG waits, high log write percent, log throughput throttling, too many VLFs. For PAGEIOLATCH or data-file reads, use `investigate-sql-data-io-pressure`."
+description: "Investigate slow commits, WRITELOG waits, log throughput limits, growing or full transaction logs, truncation holdups and excessive VLFs. For PAGEIOLATCH or data-file reads, use `investigate-sql-data-io-pressure`."
 argument-hint: "[TopN] [LogIoThreshold] [ConfirmLookbackMinutes] [HistoryLookbackHours] [MinExecutionCount] [MinTotalLogicalWrites]"
 ---
 
@@ -21,8 +21,8 @@ argument-hint: "[TopN] [LogIoThreshold] [ConfirmLookbackMinutes] [HistoryLookbac
   (`mssql_list_database_connections`, `mssql_connect_database`, then `mssql_execute_query`); any
   other SQL tool the agent host provides for running T-SQL and reading result sets;
   [`sqlcmd`](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-utility) from a terminal. If the
-  SQL Tools MCP server is not connected or lists no connections, follow the the SQL tools of the Visual Studio Code MSSQL extension; this plugin does not ship the standalone SQL Tools MCP server
-  skill, which asks before installing or configuring anything. If no SQL tool can be made available,
+  SQL Tools MCP server is not connected or lists no connections, use the SQL tools in the VS Code MSSQL extension.
+  Ask before installing or configuring anything. If no SQL tool can be made available,
   give the user the T-SQL to run and ask for the results.
 - Least privilege: connect that tool with a diagnostic login that cannot write, for example one that
   holds only `VIEW SERVER PERFORMANCE STATE` (`VIEW SERVER STATE` before SQL Server 2022) or, on Azure
@@ -49,8 +49,7 @@ argument-hint: "[TopN] [LogIoThreshold] [ConfirmLookbackMinutes] [HistoryLookbac
 ## Remediation Safety
 
 - All diagnostic queries in this skill are read-only.
-- State-changing commands in the references (`DBCC SHRINKFILE` and `ALTER DATABASE ... MODIFY FILE`)
-  are **recommendations only**.
+- Changes such as shrinking or resizing a log file are **recommendations only**.
 - Never run any of them without the user's explicit confirmation for that specific command. A
   request to investigate, diagnose, or "fix" the problem is not that confirmation.
 - Before asking, explain the impact: shrinking a log file causes regrowth, and growth events stall
@@ -58,8 +57,7 @@ argument-hint: "[TopN] [LogIoThreshold] [ConfirmLookbackMinutes] [HistoryLookbac
 
 ## Investigation Workflow
 
-Execute all steps in order. Step 2 targets live sessions — run while log IO pressure is active.
-Steps 3–5 cover cumulative or historical data and can be run at any time.
+For slow commits or write latency, start at Step 1 and sample current activity while the symptom is present. For a growing or full log, start at Step 4. On SQL Server, a server-wide disk alert calls for the file inventory in Step 4a before choosing a database. Distinguish allocated disk space from used log space and check the current reuse wait.
 
 ---
 
@@ -79,7 +77,7 @@ the appropriate DMV to confirm sustained **log IO** pressure.
 
 > **Query:** See [references/queries.md#step-1-detect-platform-and-confirm-log-io-pressure](references/queries.md#step-1-detect-platform-and-confirm-log-io-pressure)
 
-**Interpret:** Azure SQL: `avg_log_write_percent >= threshold` = confirmed (near 100% = hitting log rate limit). On-prem: WRITELOG waits are **cumulative since restart**. High `writelog_wait_count` = frequent small commits.
+**Interpret:** On Azure SQL Database, sustained `avg_log_write_percent` near 100% indicates the workload approached its log rate limit. SQL Server WRITELOG counters accumulate since startup or the last reset. Compare deltas over the incident window before attributing current latency or commit frequency.
 
 | Assessment | Action |
 |------------|--------|
@@ -157,15 +155,15 @@ this step returns a compatibility message.
 
 **Interpret:**
 
-- **4a:** `used_log_space_pct > 80%` = log mostly full. `log_since_last_backup_mb` high = infrequent log backups.
-- **4b:** `total_vlf_count > 1000` = excessive VLFs causing IO overhead. `log_truncation_holdup_reason`: `LOG_BACKUP` = need log backup; `ACTIVE_TRANSACTION` = long-running txn; `REPLICATION`/`AVAILABILITY_REPLICA` = secondary lagging; `NOTHING` = healthy.
-- **4c:** High `txn_duration_sec` + `log_mb_used` = holding log space, preventing truncation.
+- **4a:** Compare used MB with the file size. A high volume of log generated since the last backup can reflect heavy writes. On SQL Server, check `msdb.dbo.backupset` for the most recent full and log backups and report any limits on retained history.
+- **4b:** Report the current truncation holdup. `LOG_BACKUP` means log backup is required for reuse. `ACTIVE_TRANSACTION` means an active transaction is retaining log. `NOTHING` means no current holdup. Truncation frees space for reuse inside the file.
+- **4c:** For `ACTIVE_TRANSACTION`, inspect the earliest visible begin LSN in this database. A sleeping session with a small logged change can hold the log ahead of a much larger, newer transaction. Report the session ID, host name and begin time together so the operator can find the owning client. If the host or transaction is unavailable, say which evidence is missing.
 
 | Finding | Recommendation |
 |---------|----------------|
-| `used_log_space_pct > 80%` | **On-prem/MI:** Log backup or check truncation blockers. **Azure SQL DB/Fabric:** Check for long-running txns or replication lag |
-| `total_vlf_count > 1000` | Shrink log, regrow with fixed increments (e.g., 1GB FILEGROWTH) |
-| `LOG_BACKUP` holdup | **On-prem/MI:** Schedule more frequent log backups. **Azure SQL DB/Fabric:** Service-managed — contact support if persistent |
+| `used_log_space_pct > 80%` | Check allocated size, used space and the current reuse wait in the affected database. |
+| High VLF count | Review file size, growth history and recovery impact before proposing a maintenance window. |
+| `LOG_BACKUP` holdup | **SQL Server:** Check [log backup prerequisites](references/queries.md#sql-server-log-backup-prerequisites) in the affected database. If a new FULL or BULK_LOGGED database needs its first data backup, recommend a full backup before starting regular log backups. For an initialized chain, check the last successful log backup and its schedule. **Azure SQL MI, Azure SQL DB and Fabric SQL Database:** Check service-managed backups and escalate a persistent holdup. |
 | `ACTIVE_TRANSACTION` holdup | Resolve the long-running transaction from Step 4c |
 | Long-running transactions (> 5 min) | Review application code for missing COMMIT/ROLLBACK |
 

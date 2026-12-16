@@ -82,9 +82,14 @@ Identifies geo-rep lag, send/redo queue bottlenecks, and synchronization issues.
 |---------|--------|
 | `Bottleneck` = `LINK_DOWN` | Geo-rep link suspended — check network, partner server health |
 | `Bottleneck` = `STALLED` (SecSinceRepl > 120) | No replication progress — investigate partner availability |
+| `Bottleneck` = `HIGH_WORKLOAD` (LagSec > 60) | Geo-secondary behind under primary load — check log rate and long transactions (Step 3) |
+| `Bottleneck` = `TRANSPORT_DOWN` (SyncState NOT SYNCHRONIZING) | AG data movement stopped for this database — check for suspension (Step 1), then network, partner server health |
 | `Bottleneck` = `SEND_BOTTLENECK` (SendQKB > 100MB) | Network/throughput issue — check bandwidth, log rate |
 | `Bottleneck` = `REDO_BOTTLENECK` (RedoQKB > 100MB) | Secondary can't keep up — check IO/CPU on secondary |
 | `Bottleneck` = `BOTH_BOTTLENECK` | Both send and redo backed up — systematic issue |
+| `Bottleneck` = `SEND_STALLED` (SendQKB > 0, SendRate 0) | Log queued on the primary but not sent — check network, endpoint, partner server health |
+| `Bottleneck` = `REDO_STALLED` (RedoQKB > 0, RedoRate 0) | Log received but not redone — check blocking and IO/CPU on secondary |
+| `Bottleneck` = `LOG_BURST` (LagSec > 30, no queue finding) | Secondary behind without a queue backlog — check log rate (Step 3) and whether LagSec is falling |
 | `Bottleneck` = `HEALTHY` | Replication healthy — proceed to Step 3 |
 
 ---
@@ -113,8 +118,9 @@ Shows recent role changes, failover events, and forced failover entries.
 
 | Finding | Action |
 |---------|--------|
-| `FORCED_FAILOVER` or `FORCE_FAILOVER_ALLOW_DATA_LOSS` in log | Data loss may have occurred — verify data integrity |
+| `FORCE_FAILOVER_ALLOW_DATA_LOSS` in log | Data loss may have occurred — verify data integrity |
 | `LOST_PRIMARY` event | Node lost primary role — correlate with `GetMaintenanceAndScalingEvents` |
+| `BECAME_PRIMARY` event | Node took the primary role — at a failover (planned or forced) and also each time the primary replica starts; correlate with `GetMaintenanceAndScalingEvents` |
 | `REPL_SUSPENDED` event | Data movement was suspended — check if intentional |
 | Frequent role transitions (> 2 in 24h) | Flapping — check resource pressure and maintenance events |
 | `MinAgo` very large on geo-rep link | Link may be stale — verify with `GetReplicationBottleneckAnalysis` |

@@ -5,7 +5,7 @@
     "url": "https://github.com/microsoft/microsoft-sql"
   },
   "description": "Agent plugins for developing, operating, and migrating Microsoft SQL data platforms, including Azure SQL Database, local container workflows, Visual Studio Code, Fabric Database Hub, and SQL Server to Azure migration.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "metadata": {
     "pluginRoot": "./plugins"
   },
@@ -15,7 +15,7 @@
       "displayName": "Microsoft Azure SQL Database container",
       "source": "./plugins/microsoft-azuresqldb-container",
       "description": "Develop and test applications locally with the Azure SQL Database container, including setup, secure connections, schema and data management, CI, migration from SQL Server containers, local-to-cloud workflows, APIs, and RAG.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": {
         "name": "Microsoft"
       },
@@ -39,7 +39,7 @@
       "displayName": "Microsoft SQL",
       "source": "./plugins/microsoft-sql",
       "description": "Build and operate Azure SQL Database applications, from provisioning and secure connections through schema design, deployment, data movement, performance tuning, vector search, RAG, and local development with the Azure SQL Database container.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": {
         "name": "Microsoft"
       },
@@ -62,7 +62,7 @@
       "displayName": "Microsoft SQL administration",
       "source": "./plugins/microsoft-sql-admin",
       "description": "Diagnose and administer SQL Server, Azure SQL Database, Azure SQL Managed Instance, and Fabric SQL databases, including performance and wait analysis, Query Store and execution plans, blocking and deadlocks, backup and recovery, high availability and disaster recovery, security, schema health, and SQL Server Agent jobs.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": {
         "name": "Microsoft"
       },
@@ -88,7 +88,7 @@
       "displayName": "Microsoft SQL for Fabric Database Hub",
       "source": "./plugins/microsoft-sql-fdh",
       "description": "Explore database inventory, performance, and security posture across Fabric Database Hub using read-only, Microsoft Entra-authenticated APIs for Azure SQL, Arc-enabled SQL Server, Azure Database for PostgreSQL, Azure Cosmos DB, and Fabric SQL.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": {
         "name": "Microsoft"
       },
@@ -112,7 +112,7 @@
       "displayName": "Microsoft SQL migration",
       "source": "./plugins/microsoft-sql-migration",
       "description": "Plan and execute SQL Server migrations to Azure, including target selection, readiness assessment, prerequisite planning, SKU sizing, BACPAC, backup and restore, Log Replay Service, and post-migration validation.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": {
         "name": "Microsoft"
       },
@@ -138,7 +138,7 @@
       "displayName": "Microsoft SQL for Visual Studio Code",
       "source": "./plugins/microsoft-sql-vscode",
       "description": "Build and manage Azure SQL Database applications in Visual Studio Code with the MSSQL extension, including connections, schema and ORM workflows, deployment, diagnostics, security, data movement, recovery, T-SQL, vector search, and database projects. Data API Builder configuration guidance is excluded where it would duplicate tools provided by the extension; hosting Data API Builder in Azure and connecting remote MCP clients are included.",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "author": {
         "name": "Microsoft"
       },

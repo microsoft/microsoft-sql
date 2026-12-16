@@ -61,14 +61,16 @@ export default defineConfig({
   schema: 'prisma/schema.prisma',
   datasource: {
     url: env('DATABASE_URL'),
-    shadowDatabaseUrl: env('SHADOW_DATABASE_URL'),
+    shadowDatabaseUrl: process.env.SHADOW_DATABASE_URL,  // only migrate dev needs it
   },
 })
 ```
 
 `env()` is strict and fails the whole command, including `prisma validate`, which needs no database:
 `PrismaConfigEnvError: Cannot resolve environment variable: DATABASE_URL`. The `dotenv/config` import
-is what stops that; the configuration file loads no `.env` on its own.
+is what stops that; the configuration file loads no `.env` on its own. Read the shadow URL with
+`process.env`, not `env()`: with `env()` every command fails where it is unset, `migrate deploy` in a
+release pipeline included, although only `migrate dev` uses a shadow database.
 
 The client needs a driver adapter as well. `@prisma/adapter-mssql` wraps `mssql` ^12.2.0, the Node
 driver `connect-from-typescript-and-node` owns.

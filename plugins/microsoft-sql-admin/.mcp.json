@@ -10,7 +10,8 @@
       "env": {
         "SQLTOOLS__CONNECTIONPROVIDER": "EnvVar",
         "SQLTOOLS__INCLUDEPREVIEWFEATURES": "Disabled",
-        "SQLTOOLS__SKILLCONTENTPROVIDER": "External"
+        "SQLTOOLS__SKILLCONTENTPROVIDER": "External",
+        "CONNECTION_STRING": "${CONNECTION_STRING:-}"
       }
     }
   }

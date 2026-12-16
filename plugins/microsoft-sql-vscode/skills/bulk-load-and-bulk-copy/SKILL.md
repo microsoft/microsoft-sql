@@ -30,9 +30,12 @@ OPENROWSET is not allowed to read local files. Path: '/tmp/data.csv'.
 
 The message names `OPENROWSET` even for a `BULK INSERT`, which is built on the same machinery. A
 path that was never created produces the identical message, so this is a platform rule evaluated
-first, not a failed open. Learn's platform table agrees: on Azure SQL Database the only data source
-is Azure Storage, authenticated by Microsoft Entra ID, a SAS token or a managed identity. `*`
-wildcards in the path and `FORMAT = 'PARQUET'` are not supported there either.
+before the file is opened, not a failed open. Learn's platform table agrees: on Azure SQL Database
+the only data source is Azure Storage, authenticated by Microsoft Entra ID, a SAS token or a managed
+identity. `BULK INSERT` does not support wildcard paths or Parquet here. For those reads, consider `OPENROWSET` with an external data source in [Azure SQL Database data virtualization (preview)](https://learn.microsoft.com/azure/azure-sql/database/data-virtualization-overview).
+
+Only the bulk permission is checked earlier: a caller without `ADMINISTER DATABASE BULK OPERATIONS`
+gets `Msg 4834` for every form, a local path included, and meets Msg 12713 once it is granted.
 
 **Minimal logging is not there to tune.** Learn, same page: "Minimal logging isn't supported in
 Azure SQL Database." What caps ingestion is the transaction log rate governor, a per-service-tier
@@ -97,10 +100,14 @@ Five details decide whether it runs:
 `FIRSTROW` is not a header skip: Learn says `BULK INSERT` does not support skipping headers, and
 skipped rows are scanned for field terminators without being validated.
 
-An ad hoc `https://` URL with no credential object of that name fails with `Msg 15151` naming the
-whole URL, which means no such credential exists, not that one was denied.
-`OPENROWSET(BULK 'load/data.csv', DATA_SOURCE = 'MyBlob', SINGLE_CLOB)` takes the same data source
-and fails through the same layer, so the two count as one route.
+An ad hoc `https://` URL in `FROM`, without `DATA_SOURCE`, fails with `Msg 15151` naming the whole
+URL as a credential the engine cannot find. It is not a denial, and a credential named after the URL
+does not fix it: in the Azure SQL Database container, database scoped credentials named after the
+container URL, the account URL and the whole file URL leave the same 15151, and `CREATE CREDENTIAL`
+is refused. Attach the credential to an external data source and name that in `DATA_SOURCE`, as
+above.
+`OPENROWSET(BULK 'load/data.csv', DATA_SOURCE = 'MyBlob', SINGLE_CLOB)` takes the same data source,
+so the two count as one route.
 
 ## bcp, from a client machine
 
@@ -212,24 +219,25 @@ WHERE wait_type LIKE '%LOG_RATE_GOVERNOR%';
 `wait_time_ms` on `LOG_RATE_GOVERNOR` is the load being throttled by it, and the answer is a higher
 service level or less log volume, not a bigger batch.
 
-**In the local Azure SQL Database container the first query fails with `Msg 208`, invalid object
-name, and there is no substitute.** `sys.dm_user_db_resource_governance` and
-`sys.dm_db_resource_stats` are both absent there, and
-`sys.dm_internal_resource_governor_resource_pools` exists but returns zero rows. The log rate
+**In the local Azure SQL Database container both queries fail with `Msg 208`, invalid object
+name, and there is no substitute.** `sys.dm_user_db_resource_governance`,
+`sys.dm_db_resource_stats`, `sys.dm_db_wait_stats` and
+`sys.dm_internal_resource_governor_resource_pools` are all absent there. The log rate
 governor is a service behaviour and it is not observable locally, so do not size a load against a
-number the container gives you. The wait statistics query runs in both places.
+number the container gives you.
 
 ## Do not
 
 - Do not write a local or UNC path into either statement. Msg 12713, file or not.
 - Do not offer `TABLOCK`, a bigger `BATCHSIZE` or a recovery model change for a slow load.
-- Do not read Msg 15151 as a permissions error. No credential object of that name exists.
+- Do not read Msg 15151 as a permissions error, or create a credential named after the URL to fix
+  it. Load through `DATA_SOURCE`.
 - Do not leave `MAXERRORS` or `-m` at 10 and call the load clean.
 - Do not write application data out to a file so it can be loaded back in.
 
 ## References
 
-- Before quoting Msg 12713, 15151 or 4861 or a wait type, open [references/bulk-load-errors-and-log-rate-governor.md](references/bulk-load-errors-and-log-rate-governor.md), which carries the exact text of each plus the platform limits table.
+- Before quoting Msg 12713, 15151, 4860 or 4861 or a wait type, open [references/bulk-load-errors-and-log-rate-governor.md](references/bulk-load-errors-and-log-rate-governor.md), which carries the exact text of each plus the platform limits table.
 - [BULK INSERT (Transact-SQL)](https://learn.microsoft.com/sql/t-sql/statements/bulk-insert-transact-sql)
   and [bcp utility](https://learn.microsoft.com/sql/tools/bcp-utility): fetch before using an
   option or flag not shown here, because both say which platforms accept which.

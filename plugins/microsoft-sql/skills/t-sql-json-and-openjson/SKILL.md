@@ -26,8 +26,9 @@ an error number you hit is not listed here, or before you change one that is.
 | `=`, `ORDER BY`, `GROUP BY`, `DISTINCT`, `LIKE` | yes | no: `Msg 402`, `13636`, `421`, `8116` |
 | Text preserved byte for byte | yes | no, reformatted and duplicate keys dropped |
 
-**Validation.** `nvarchar(max)` takes `{not json at all` without a word, and the damage surfaces
-months later as a `JSON_VALUE` returning `NULL` in a report.
+**Validation.** `nvarchar(max)` takes `{not json at all` without a word, but parsing that text
+with `JSON_VALUE` or `OPENJSON` can raise `Msg 13609`. Lax mode does not make malformed JSON safe;
+the long-scalar `NULL` behavior below is a different issue.
 
 ```sql
 CREATE TABLE dbo.doc_nv   (id int IDENTITY PRIMARY KEY CLUSTERED, payload nvarchar(max) NULL);
@@ -44,6 +45,25 @@ it fails if a bad row is already there, which is the audit. `ISJSON` still retur
 column; to demand a property rather than mere well-formedness Learn uses
 `CHECK (JSON_PATH_EXISTS(payload, '$.basket') = 1)`.
 
+The native `json` type and `ISJSON(payload)` without a type constraint accept an object or
+array at the root. The text `N'null'` is neither: `ISJSON(N'null')` is 0 and conversion to
+`json` fails. `ISJSON(payload, VALUE)` also accepts JSON scalars, so it is not a substitute
+for the object/array check before converting a column. SQL `NULL` is distinct from JSON text
+`null`: it is allowed in a nullable column, and a `CHECK` alone does not impose `NOT NULL`.
+See [ISJSON](https://learn.microsoft.com/en-us/sql/t-sql/functions/isjson-transact-sql) and
+the [json data type](https://learn.microsoft.com/en-us/sql/t-sql/data-types/json-data-type).
+
+For existing mixed-quality data, preserve the original text and identify or quarantine invalid
+rows before repair or conversion. Choose replacement values only with an explicit data policy;
+do not silently discard malformed documents. In particular, changing invalid text to `N'null'`
+does not satisfy `ISJSON(payload) = 1`: a repair loop selecting `ISJSON(payload) = 0` would select
+those rows again. Bound batches and verify progress before continuing.
+
+If a report must tolerate invalid rows while they are investigated, guard the input to the
+parser itself, for example `OPENJSON(CASE WHEN ISJSON(payload) = 1 THEN payload ELSE N'{}' END)`.
+Report invalid rows separately; the empty object is a query fallback, not a repair to stored data.
+Do not rely on a separate `WHERE ISJSON(payload) = 1` predicate being evaluated before parsing.
+
 **Indexing.** The difference that cannot be worked around:
 
 ```sql
@@ -53,13 +73,15 @@ CREATE JSON INDEX jix_orders ON dbo.orders_json (payload)
 ```
 
 The same statement against `dbo.doc_nv` returns `Msg 13680`. Learn adds the fence: the table needs
-a clustering key, one index per `json` column and 249 per table, the default path set is `$`,
+a clustered `PRIMARY KEY`, one index per `json` column and 249 per table, the default path set is `$`,
 listed paths may not overlap, builds are offline only. It serves `JSON_PATH_EXISTS`,
 `JSON_CONTAINS` and `JSON_VALUE` compared with `=`, `RETURNING` cast included, but not `LIKE` or
 `IS [NOT] NULL`. Learn's `CREATE JSON INDEX` page lists Azure SQL Database in its applies-to
 banner, and its `json` data type page states that the type and JSON indexes are generally
 available on Azure SQL Database. The index builds and serves queries on the local Azure SQL
-Database container.
+Database container. Check the existing primary key and clustering before adding a JSON index;
+an ordinary clustered index does not meet the primary-key requirement. Rebuilding an existing
+table's key needs a separate migration plan, especially with foreign keys or concurrent writes.
 
 For one equality predicate on a nested property, `nvarchar(max)` and `json` without a JSON index
 cost about the same, because both read every page of the base table. **With a JSON index the same

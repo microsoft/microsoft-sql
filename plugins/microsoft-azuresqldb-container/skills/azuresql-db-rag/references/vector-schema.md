@@ -152,7 +152,8 @@ Postgres/MySQL convention and is not honored here). Seed explicitly AFTER
 provisioning `appdb`:
 
 ```bash
-docker exec -i -e SQLCMDPASSWORD sqldb /opt/mssql-tools18/bin/sqlcmd \
+export MSYS_NO_PATHCONV=1
+docker exec -i -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd \
   -S localhost -U sa -C -b -d appdb -i seed.sql
 ```
 
@@ -172,8 +173,21 @@ incorrect settings: 'QUOTED_IDENTIFIER'`, followed by a list of indexed views, c
 filtered indexes, query notifications, XML methods and spatial indexes that makes it read like an
 index problem.
 
+The setting matters after the build too: with the index in place, `INSERT`,
+`DELETE` and an `UPDATE` of the vector column fail with the same `Msg 1934` from a
+session that has it off. Run seed and maintenance files with `sqlcmd -I`, or start
+them with `SET QUOTED_IDENTIFIER ON;`. Reads, and an `UPDATE` of other columns,
+work either way.
+
 Once the index exists, `vector_search(...)` rejects an explicit `TOP_N` with
-`Msg 42274`. Use `SELECT TOP (k)` with `ORDER BY s.distance`.
+`Msg 42274`. Use `SELECT TOP (k)` with `ORDER BY s.distance`:
+
+```sql
+DECLARE @q vector(768) = (SELECT embedding FROM dbo.docs WHERE id = 42);
+SELECT TOP (5) WITH APPROXIMATE t.id, t.content, s.distance
+FROM VECTOR_SEARCH(TABLE = dbo.docs AS t, COLUMN = embedding, SIMILAR_TO = @q, METRIC = 'cosine') AS s
+ORDER BY s.distance;
+```
 
 Full-scan top-k with `ORDER BY VECTOR_DISTANCE(...)` stays exact and stays the
 right choice for a small table.
@@ -183,21 +197,28 @@ right choice for a small table.
 | Rule | Detail |
 |---|---|
 | At least **100 rows with non-null vectors**. 99 is refused, 100 succeeds, and 120 rows with 60 nulls is refused | `Msg 42266` below the minimum |
+| A refused attempt leaves the index's name in `sys.indexes` for some tens of seconds (still listed after 20, gone after 40) | In that window a retry fails with `Msg 1913` and a guard on `sys.indexes` skips the statement. Create the index once, after the load |
+| `CREATE VECTOR INDEX` has no `IF NOT EXISTS` | A second run fails with `Msg 1913`. Guard it on `sys.indexes`, or `DROP INDEX IF EXISTS name ON table` first to rebuild |
 | `TRUNCATE TABLE` is refused while the index exists | `Msg 42232`. Drop the index, truncate, reload 100 rows, recreate |
 | `DROP VECTOR INDEX` is not a statement | `Msg 102, Incorrect syntax near 'VECTOR'`. Use `DROP INDEX name ON table` |
-| `INSERT`, `UPDATE`, `DELETE` all work with the index in place | Older index versions made the table read only |
+| `INSERT`, `UPDATE`, `DELETE` all work with the index in place, from a session with `QUOTED_IDENTIFIER` on | Older index versions made the table read only. With the setting off (plain `sqlcmd`), `INSERT`, `DELETE` and an `UPDATE` of the vector fail with `Msg 1934` |
+| Rows whose vector is NULL are not in the index | `VECTOR_SEARCH` does not return them; an exact scan sorts them first unless it filters `WHERE embedding IS NOT NULL` |
 | The table needs a primary key clustered index | `CREATE VECTOR INDEX` limitations on Microsoft Learn |
 | Vector indexes cannot be partitioned and are not replicated to subscribers | `CREATE VECTOR INDEX` limitations on Microsoft Learn |
-| A **security policy and a vector index cannot share a table** on earlier container images, in either order | `Msg 37579` creating the policy after the index, `Msg 42244` creating the index after the policy. **Documented nowhere.** On build 18.0.310.0_253 both orders succeed but the index is not used under the policy (`FORCE_ANN_ONLY` fails with `Msg 8622`). Azure SQL Database does the same; SQL Server 2025 refuses the pair |
+| A **security policy and a vector index can share a table** on the public preview image, created in either order | Both orders succeed but the index is not used under the policy (`FORCE_ANN_ONLY` fails with `Msg 8622`). **Documented nowhere.** Azure SQL Database does the same; SQL Server 2025 refuses the pair. Earlier private preview builds refused both orders: `Msg 37579` creating the policy after the index, `Msg 42244` creating the index after the policy |
 | A `float32` `vector` column tops out at **1998 dimensions**, so a 3072-dimension model does not fit it (`float16` allows 3996) | `Msg 2717, The size (1999) given to the column 'v' exceeds the maximum allowed (1998)`. Learn states the same ceiling. The dimension cannot be widened later by `ALTER COLUMN`, even on an empty table |
 
 ### The security policy conflict, in full
 
 A chunk table is a second copy of the source text, so the row-level security
-policy protecting the original table does not reach it. On earlier container images,
-add a vector index and no policy can be put on the chunk table at all, which leaves
+policy protecting the original table does not reach it. The public preview image
+accepts a security policy and a vector index on the chunk table, created in either order,
+holds the filter through approximate search, and does not use the vector index under
+the policy (`WITH (FORCE_ANN_ONLY)` fails with `Msg 8622`). For a search that uses the index, that leaves
 the tenant filter in the retrieval query's `WHERE` clause as the entire boundary,
 held up by a test rather than by the engine.
+
+Earlier private preview builds of the container refused the pair in both orders, with these errors:
 
 ```text
 Msg 37579, Level 16, State 1
@@ -209,14 +230,12 @@ A vector index cannot be created on tables with security policies.
 Table 'dbo.chunks' has security policy 'p_chunks'.
 ```
 
-**Where the sources disagree:** Microsoft Learn's `CREATE VECTOR INDEX`
+**Where the sources are silent:** Microsoft Learn's `CREATE VECTOR INDEX`
 limitations list names partitioning, the clustered primary key, replication,
 `TRUNCATE TABLE` and data-tier package import, and the `vector` type's limitations
 page names constraints, indexes, ledger tables and Always Encrypted. Neither
-mentions security policies. The refusal above is engine behavior that no page
-documents, and it changes with the build: build 18.0.310.0_253 accepts both orders,
-holds the filter through approximate search, and does not use the vector index under
-the policy (`WITH (FORCE_ANN_ONLY)` fails with `Msg 8622`).
+mentions security policies. What the engine does with the pair is behavior that no page
+documents.
 
 Three ways to live with it: keep the tenant filter in the query and test that
 removing it changes the row count; drop the vector index on the tenant-scoped
@@ -234,11 +253,14 @@ older structure also made the table read only after index creation and applied
 filters only after retrieval, which is why the migration is worth doing rather
 than deferring.
 
-**A vector index cannot be deployed with DacPac or BACPAC.** The import creates
-schema objects before loading data, so the index is created against an empty
-table, hits the 100 row minimum, and the import fails. The workaround is to drop
-vector indexes before exporting and recreate them after importing. This is worth
-knowing before someone plans a migration around an export.
+**A BACPAC with a vector index imports only with SqlPackage 170.5.96 or later.**
+Older builds create the index before loading data, so it is built against an
+empty table, hits the 100 row minimum, and the import fails. From 170.5.96 the
+import builds the index after the rows are in. With an older build, drop vector
+indexes before exporting and recreate them after importing. A DacPac carries no
+rows, so publishing one with a vector index to a new database hits the same
+minimum: create the index after the data is loaded. This is worth knowing before
+someone plans a migration around an export.
 
 ## Troubleshooting
 
@@ -246,7 +268,7 @@ knowing before someone plans a migration around an export.
 | ------------------------------------- | ----------------------------------------------------------------------------- |
 | `Incorrect syntax near '@P3'`         | Dimension passed as a bind parameter. Interpolate `n` as a literal.           |
 | `Explicit conversion from data type ntext to vector is not allowed (529)` | The JSON vector string was sent as ntext. Wrap the parameter: `CAST(CAST(? AS NVARCHAR(MAX)) AS VECTOR(n))`. |
-| `Msg 40508` on `USE`                  | Avoid `USE` to switch databases. In a user-database session (the Azure-faithful context where you develop), `USE` returns `Msg 40508`, exactly as in Azure SQL Database in the cloud. A `master` connection is a provisioning session where the Azure statement filter is not enforced, so `USE` appears to work there, but `master` is for provisioning only, not application work. Always select the target database in the connection string (`Database=appdb`, or `-d appdb` for sqlcmd). |
+| `Msg 40508` on `USE`                  | `USE` cannot switch databases here. Naming another database returns `Msg 40508`, from a user-database session and from a `master` connection alike, exactly as in Azure SQL Database in the cloud. Always select the target database in the connection string (`Database=appdb`, or `-d appdb` for sqlcmd). |
 | Cannot connect / `Msg 913` at startup | Engine not ready yet. Use the `-b -l 2` retry loop from Step 1.               |
 | Dimension mismatch on insert          | `len(embed(text))` must equal `n` in the column type and the `CAST` literal.  |
 | Results look random                   | Query and stored vectors used different models or metrics; align them.        |

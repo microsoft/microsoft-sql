@@ -22,17 +22,19 @@ avoid a dependency at all). Use `-C` to trust the self-signed certificate and
 `-b` so a SQL error sets the exit code.
 
 ```bash
-SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" docker exec -e SQLCMDPASSWORD sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
+export MSYS_NO_PATHCONV=1
+SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" docker exec -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
   -d appdb -Q "SELECT DB_NAME() AS db, SERVERPROPERTY('EngineEdition') AS EngineEdition;"
 ```
 
 ## sqlcmd from the host
 
-Use the host port chosen by the free-port loop. The
-comma form `localhost,PORT` selects the port.
+Use `127.0.0.1,PORT` with the published port printed by the start recipe.
+ODBC clients (including ODBC `sqlcmd` and pyodbc) can resolve `localhost` to the
+machine's address instead of the loopback address where Docker published the port.
 
 ```bash
-SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" sqlcmd -S "localhost,${HOST_PORT:?Set HOST_PORT to the published host port}" -U sa -C -b \
+SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" sqlcmd -S "127.0.0.1,${HOST_PORT:?Set HOST_PORT to the published host port}" -U sa -C -b \
   -d appdb -Q "SELECT SERVERPROPERTY('Edition') AS Edition;"
 ```
 
@@ -46,7 +48,7 @@ house style, so every example in this collection reads the same way. `Uid=` and
 `Pwd=` are documented SqlClient synonyms, so a string that uses them still works.
 
 ```
-Server=localhost,1433;Database=appdb;User Id=sa;Password=<sa-password>;TrustServerCertificate=true
+Server=localhost,<HOST_PORT>;Database=appdb;User Id=sa;Password=<sa-password>;TrustServerCertificate=true
 ```
 
 `<sa-password>` is the `MSSQL_SA_PASSWORD` you started the container with; fill it in from the
@@ -61,12 +63,12 @@ All target `appdb`, which must already exist.
 
 | Stack | Connection string / config |
 | --- | --- |
-| ADO.NET / EF Core (SqlClient) | `Server=localhost,1433;Database=appdb;User Id=sa;Password=<sa-password>;TrustServerCertificate=true` |
-| Go (microsoft/go-mssqldb) | `sqlserver://sa:<sa-password>@localhost:1433?database=appdb&TrustServerCertificate=true` |
-| Python (pyodbc, ODBC 18) | `Driver={ODBC Driver 18 for SQL Server};Server=localhost,1433;Database=appdb;Uid=sa;Pwd=<sa-password>;TrustServerCertificate=yes` |
-| Python (pymssql) | `pymssql.connect(server="localhost", port=1433, user="sa", password=os.environ["MSSQL_SA_PASSWORD"], database="appdb")` |
+| ADO.NET / EF Core (SqlClient) | `Server=localhost,<HOST_PORT>;Database=appdb;User Id=sa;Password=<sa-password>;TrustServerCertificate=true` |
+| Go (microsoft/go-mssqldb) | `sqlserver://sa:<sa-password>@localhost:<HOST_PORT>?database=appdb&TrustServerCertificate=true` |
+| Python (pyodbc, ODBC 18) | `Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1,<HOST_PORT>;Database=appdb;Uid=sa;Pwd=<sa-password>;TrustServerCertificate=yes` |
+| Python (pymssql) | `pymssql.connect(server="localhost", port=int(os.environ["HOST_PORT"]), user="sa", password=os.environ["MSSQL_SA_PASSWORD"], database="appdb")` |
 | Node.js (mssql / tedious) | `{ server: "localhost", port: Number(process.env.HOST_PORT), user: "sa", password: process.env.MSSQL_SA_PASSWORD, database: "appdb", options: { trustServerCertificate: true } }` |
-| JDBC | `jdbc:sqlserver://localhost:1433;databaseName=appdb;user=sa;password=<sa-password>;trustServerCertificate=true` |
+| JDBC | `jdbc:sqlserver://localhost:<HOST_PORT>;databaseName=appdb;user=sa;password=<sa-password>;trustServerCertificate=true` |
 
 Note: ODBC is a different connection string grammar with its own keyword set, and
 that set uses `Uid`/`Pwd`. Keep an ODBC string in ODBC form. For the .NET-style
@@ -76,9 +78,7 @@ string and the `SQL_CONNECTION_STRING` convention, prefer the long keywords.
 
 The MSSQL extension's GitHub Copilot integration works against the container
 today (for example writing SQL from natural language or opening the schema
-designer): https://aka.ms/vscode-mssql-copilot-docs. The extension's graphical
-UI is not yet fully compatible with the container and some UI features may
-error; prefer sqlcmd or a driver for non-Copilot work. Add a connection with:
+designer): https://aka.ms/vscode-mssql-copilot-docs. Add a connection with:
 
 - Server: `localhost,<value of HOST_PORT>`
 - Database: `appdb`

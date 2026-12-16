@@ -15,14 +15,27 @@ def analyze(xml,top=5):
     if '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():
         raise ValueError('DTD/entity declarations are outside the Showplan input contract')
     root=ET.fromstring(xml)
-    statements=root.findall('.//s:StmtSimple',NS)
-    if not statements: raise ValueError('No Showplan StmtSimple elements found')
+    # Keep condition plans separate from statements inside THEN, ELSE and loop bodies.
+    statements=[]
+    for statement in root.iter():
+        if statement.tag == '{'+NS['s']+'}StmtSimple':
+            plan_path='s:QueryPlan'
+        elif statement.tag == '{'+NS['s']+'}StmtCond':
+            plan_path='s:Condition/s:QueryPlan'
+        else:
+            continue
+        if 'StatementSubTreeCost' in statement.attrib or statement.find(plan_path,NS) is not None:
+            statements.append((statement,plan_path))
+    if not statements: raise ValueError('No costed Showplan statements found')
     output=[]
-    for statement in statements:
+    for statement,plan_path in statements:
         total=Decimal(statement.attrib['StatementSubTreeCost'])
         if not total.is_finite() or total<=0: raise ValueError('Statement cost must be positive and finite')
-        nodes=statement.findall('s:QueryPlan//s:RelOp',NS)
+        nodes=statement.findall(plan_path+'//s:RelOp',NS)
         if not nodes: raise ValueError('Statement contains no operators')
+        adaptive = any(node.get('PhysicalOp') == 'Adaptive Join' or node.find('s:AdaptiveJoin', NS) is not None
+                       for node in nodes)
+        subtrees = []
         operators=[];seen=set()
         for node in nodes:
             node_id=int(node.attrib['NodeId'])
@@ -32,10 +45,19 @@ def analyze(xml,top=5):
             children=[Decimal(child.attrib['EstimatedTotalSubtreeCost']) for child in node.findall('s:*/s:RelOp',NS)]
             if any(not value.is_finite() or value<0 for value in [subtree,*children]):
                 raise ValueError('Operator costs must be nonnegative and finite')
+            if adaptive:
+                subtrees.append({'node_id': node_id, 'physical_op': node.get('PhysicalOp'), 'subtree_cost': str(subtree)})
+                continue
             raw=subtree-sum(children,Decimal(0))
             own=max(Decimal(0),raw)
             operators.append({'node_id':node_id,'subtree_cost':str(subtree),'raw_own_cost':str(raw),
                               'own_cost':str(own),'percent':str(own*100/total)})
+        if adaptive:
+            output.append({'statement_id': statement.get('StatementId'), 'statement_cost': str(total),
+                           'status': 'metric-unavailable', 'operator_count': len(nodes), 'operators': [], 'top': [],
+                           'estimated_subtrees': subtrees,
+                           'message': 'Adaptive Join inputs include alternative paths. Whole-plan operator percentages are unavailable.'})
+            continue
         operators.sort(key=lambda node:(-Decimal(node['own_cost']),node['node_id']))
         own_sum=sum((Decimal(node['own_cost']) for node in operators),Decimal(0))
         selected=operators[:top]
@@ -58,7 +80,9 @@ def main():
     except (OSError,ValueError,KeyError,ET.ParseError,InvalidOperation) as error:
         print(json.dumps({'status':'error','error':str(error)}),file=sys.stderr)
         return 2
-    print(json.dumps({'status':'ok','statements':result},indent=2))
+    unavailable = sum(statement.get('status') == 'metric-unavailable' for statement in result)
+    status = 'ok' if unavailable == 0 else 'metric-unavailable' if unavailable == len(result) else 'partial'
+    print(json.dumps({'status':status,'statements':result},indent=2))
     return 0
 
 

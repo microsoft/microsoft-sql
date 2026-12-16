@@ -48,8 +48,8 @@ This skill is an orchestration layer. All SQL and detailed templates live under 
   for running T-SQL and reading result sets;
   [`sqlcmd`](https://learn.microsoft.com/sql/tools/sqlcmd/sqlcmd-utility) from a terminal. Use it
   for metadata discovery, session inspection, DDL execution, and verification. If the SQL Tools MCP
-  server is not connected or lists no connections, follow the SQL tools of the Visual Studio Code MSSQL extension; this plugin does not ship the standalone SQL Tools MCP server, which
-  asks before installing or configuring anything. If no SQL tool can be made available, provide the
+  server is not connected or lists no connections, use the SQL tools in the VS Code MSSQL extension.
+  Ask before installing or configuring anything. If no SQL tool can be made available, provide the
   T-SQL for the user to review and run, then ask for the results.
 
 ## Loading References
@@ -95,7 +95,8 @@ make a safe recommendation.
 - Validate and escape identifiers, integer values, paths, and string predicates.
 - Never execute unresolved template placeholders.
 - Show the final DDL and expected overhead before execution.
-- Verify catalog existence and runtime state after execution.
+- For a slow-statement capture limited to one database, apply both the database and duration predicates to each requested statement event. Recording database identity as an action only adds a column. Include ad hoc and stored-procedure statement completion when both workloads are in scope.
+- Verify the installed predicates for each event as well as session state. Where authorized, test a slow statement in scope and a fast control, then inspect the individual event's statement, database and duration. Batch text can include neighboring statements. If negative controls or procedure coverage are untested, say so before claiming the capture meets those requirements.
 
 ## Workflow
 

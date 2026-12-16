@@ -16,7 +16,7 @@ Use this skill to investigate intermittent or persistent slow queries with Query
 - **Step 4 — Aborted/Failed Executions**: Surface timeouts, cancellations, deadlocks, and runtime errors.
 - **Step 5 — Forced Plan Failure Detection**: Detect forced plans that are failing and falling back.
 - **Step 6 — Top Queries by Memory Grant**: Rank memory-heavy queries and `RESOURCE_SEMAPHORE` risk.
-- **Step 7 — Parameter Sensitivity Detection**: Compare multiple plans for the same query to confirm parameter sniffing.
+- **Step 7 — Parameter Sensitivity Detection**: Compare plans for the same query and identify cases that need execution-level evidence.
 
 ## Prerequisites
 
@@ -47,7 +47,7 @@ Use this skill to investigate intermittent or persistent slow queries with Query
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | QueryId | *(optional)* | Query Store `query_id` to drill into. If omitted, Step 1 runs first to surface candidates. |
-| LookbackMinutes | 120 | How far back to look in Query Store data (in minutes). Used for both steps. |
+| LookbackMinutes | 120 | How far back to look in Query Store data (in minutes). Used by Steps 1 to 4, 6 and 7, which keep whole statistics intervals that reach into the window, so their figures can include runs from shortly before it. |
 | TopN | 20 | Number of top volatile queries to return in Step 1. |
 
 **LookbackMinutes guidance:**
@@ -80,7 +80,7 @@ Key signals: `QDS State` should be `READ_WRITE`; if `OFF` or `READ_ONLY`, procee
 
 ### Step 1: Identify Volatile Queries
 If no `QueryId` is provided, run Step 1 from `references/queries.md` to find candidates.
-Key signals: high `Coefficient of Variation %` marks instability, and `Plan Count > 1` points to plan regression or parameter sensitivity.
+Rank queries by the coefficient of variation across successful executions. State the sample count, lookback and any workload filter. If a background query leads the full ranking, identify it separately from the most volatile application query. Use the plan timeline and waits to investigate the cause.
 
 ### Step 2: Query Interval Comparison
 Run the Step 2 query from `references/queries.md` for the selected `QueryId`.
@@ -106,7 +106,7 @@ Key signals: large average memory grants, volatile max-vs-avg memory, and overla
 
 ### Step 7: Parameter Sensitivity Detection
 Run the Step 7 query from `references/queries.md` for multi-plan analysis.
-Key signals: the same `Query ID` with multiple `Plan ID` values and large duration gaps is strong evidence of parameter sniffing; compare forced and non-forced plans.
+Report the execution-weighted mean duration and execution count for each plan. A gap can justify investigating parameter sensitivity. To attribute it to a particular input, obtain representative runtime evidence and check plan shape, row estimates and waits.
 
 ## Gotchas
 
@@ -115,7 +115,7 @@ Key signals: the same `Query ID` with multiple `Plan ID` values and large durati
 - If Step 2 returns no rows, verify `QueryId` and check whether the query executed inside the lookback window.
 - Step 3 requires SQL Server 2017+ or Azure SQL with wait stats capture enabled.
 - Step 4 execution type semantics differ on SQL Server 2016; use the guidance in `references/queries.md`.
-- Cross-reference steps: volatile queries with multiple plans usually point to regression or parameter sniffing, and memory-heavy queries with `Memory` waits are high-priority tuning targets.
+- Cross-reference steps: align plan changes with the volatility timeline and check whether waits or input mix changed. Investigate memory-heavy queries with `Memory` waits.
 
 ## Report Reference
 

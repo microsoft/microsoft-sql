@@ -42,7 +42,9 @@ what remains unobserved.
 - A plan handle identifies a batch and is volatile. Resolve the intended
   statement and offsets before associating it with a query hash. A query hash is
   a matching aid, not proof of semantic identity or database ownership.
-- Keep target database, query text/context and statement identity in the join.
+- Keep target database, module, query text/context and statement identity in the join: the
+  same statement text in two modules has one query hash (and can have the same plan hashes) but
+  separate runs.
   An ad hoc cache row with null database ID is ambiguous; require independent
   database evidence rather than assuming it belongs to this connection.
 - Aggregate Query Store intervals using execution-weighted metrics in a common

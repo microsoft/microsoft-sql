@@ -119,6 +119,7 @@ def todo_trigger(todo: str) -> None:
 ## Run and verify locally
 
 ```bash
+export MSYS_NO_PATHCONV=1
 # 1. Container running + appdb + dbo.ToDo table with a PRIMARY KEY on Id.
 # 2. For the trigger, enable Change Tracking (see event-driven.md).
 func start           # http://localhost:7071/api/<route>
@@ -130,7 +131,7 @@ curl -X POST http://localhost:7071/api/todo \
   -d '{"Id":"11111111-1111-1111-1111-111111111111","title":"buy milk","completed":false}'
 
 # Trigger check: insert a row, watch func output log the Insert change
-docker exec -i sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa \
-  -P "$MSSQL_SA_PASSWORD" -C -b -d appdb -Q \
+SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD -i "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa \
+  -C -b -d appdb -Q \
   "INSERT INTO dbo.ToDo(Id,title,completed) VALUES (NEWID(),N'via trigger',0);"
 ```

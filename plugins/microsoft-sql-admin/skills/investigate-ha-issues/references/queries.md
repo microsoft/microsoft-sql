@@ -1,5 +1,7 @@
 # HA Investigation — SQL Queries
 
+For XML queries with ODBC `sqlcmd`, use `sqlcmd -I` to enable `QUOTED_IDENTIFIER`.
+
 Run each query with the SQL query tool. Replace {{parameter}} placeholders with values from the skill parameters (escape `'` as `''` in string values such as the AG name).
 
 ### Step 1: Platform Detection and HA Capability
@@ -171,7 +173,7 @@ BEGIN
           AS DECIMAL(18,1))                        AS estimated_log_drain_sec
         , CASE
             WHEN ar.availability_mode_desc = 'ASYNCHRONOUS_COMMIT'
-            THEN DATEDIFF(SECOND, drs.last_commit_time, GETUTCDATE())
+            THEN DATEDIFF(SECOND, drs.last_commit_time, pdrs.last_commit_time)
             ELSE NULL
           END                                      AS estimated_data_loss_sec
         , drs.last_sent_time
@@ -185,6 +187,10 @@ BEGIN
         ON drs.replica_id = ar.replica_id
     JOIN sys.availability_groups AS ag
         ON ar.group_id = ag.group_id
+    -- The primary's row of the same database (seen only when connected to the primary)
+    LEFT JOIN sys.dm_hadr_database_replica_states AS pdrs
+        ON pdrs.group_database_id = drs.group_database_id
+       AND pdrs.is_primary_replica = 1
     WHERE ag.name = COALESCE(NULLIF('{{AGName}}', ''), ag.name)
     ORDER BY ag.name, ar.replica_server_name, DB_NAME(drs.database_id)
     OPTION (MAXDOP 1);
@@ -201,7 +207,8 @@ END
 | `sync_state` = 'REVERTING' | Database is in rollback phase — typically after a failover. Monitor until it transitions to SYNCHRONIZED or SYNCHRONIZING. |
 | `last_redone_time` older than {{LookbackMinutes}} minutes | Redo thread may be stuck or blocked. Query `sys.dm_exec_requests` for redo thread waits (Step 9). |
 | `estimated_redo_completion_sec` > 300 | Failover would take > 5 minutes — exceeds typical RTO. Reduce redo queue by addressing secondary bottlenecks. |
-| `estimated_data_loss_sec` > 30 (async replicas) | Potential data loss on failover exceeds 30 seconds. If this is a DR replica, ensure this RPO is acceptable. |
+| `last_redone_time` unchanged between two runs of this query while `redo_queue_size_kb` grew | Redo is stopped, not slow. `redo_rate_kb_sec` keeps its last value while redo is stopped, so `estimated_redo_completion_sec` means nothing here. Check the redo thread on that secondary (Step 9). |
+| `estimated_data_loss_sec` > 30 (async replicas) | The secondary's last commit is more than 30 seconds behind the primary's for that database: potential data loss on a forced failover. If this is a DR replica, ensure this RPO is acceptable. NULL when not connected to the primary. |
 | `suspend_reason` IS NOT NULL | Data movement was explicitly suspended. Common reasons: user action, role change, or redo error. Resume with `ALTER DATABASE ... SET HADR RESUME`. |
 | `estimated_log_drain_sec` > 60 | Log send queue will take > 1 minute to drain. Network may be saturated — see Step 8. |
 
@@ -328,35 +335,42 @@ END
 
 ---
 
-### Step 6: Failover History from Ring Buffers
+### Step 6: Failover History from AlwaysOn_health
 
-Run with the SQL query tool. Queries the AlwaysOn_health Extended Events session
-ring buffer for recent replica state changes and failover events.
+Run with the SQL query tool. Reads the event files of the AlwaysOn_health Extended Events
+session (its only target) for recent replica state changes and failover events.
 
 ```sql
 DECLARE @EngineEdition INT = CAST(SERVERPROPERTY('EngineEdition') AS INT);
 
 IF @EngineEdition NOT IN (5, 12)
 BEGIN
-    -- Replica state change events from AlwaysOn_health XE session
-    SELECT
-        xel.value('(@timestamp)[1]', 'DATETIME2')                                   AS event_time_utc,
-        xel.value('(data[@name="availability_group_name"]/value)[1]', 'VARCHAR(128)')  AS ag_name,
-        xel.value('(data[@name="availability_replica_name"]/value)[1]', 'VARCHAR(128)') AS replica_name,
-        xel.value('(data[@name="previous_state"]/text)[1]', 'VARCHAR(50)')             AS previous_state,
-        xel.value('(data[@name="current_state"]/text)[1]', 'VARCHAR(50)')              AS current_state
-    FROM (
-        SELECT CAST(target_data AS XML) AS target_data
-        FROM sys.dm_xe_sessions AS s
-        JOIN sys.dm_xe_session_targets AS t
-            ON s.address = t.event_session_address
-        WHERE s.name = 'AlwaysOn_health'
-          AND t.target_name = 'ring_buffer'
-    ) AS rb
-    CROSS APPLY target_data.nodes('RingBufferTarget/event[@name="availability_replica_state_change"]') AS xevents(xel)
-    WHERE xel.value('(@timestamp)[1]', 'DATETIME2') >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
-    ORDER BY event_time_utc DESC
-    OPTION (MAXDOP 1);
+    -- Is the AlwaysOn_health XE session running? Its event files stay readable when it is not.
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.dm_xe_sessions WHERE name = 'AlwaysOn_health')
+                THEN 'running' ELSE 'not running' END AS alwayson_health_session;
+
+    -- Replica state change events from the AlwaysOn_health event files
+    -- (a file name without a folder is looked up in the server's error log folder, where the session writes)
+    BEGIN TRY
+        SELECT
+            xel.value('(@timestamp)[1]', 'DATETIME2')                                   AS event_time_utc,
+            xel.value('(data[@name="availability_group_name"]/value)[1]', 'VARCHAR(128)')  AS ag_name,
+            xel.value('(data[@name="availability_replica_name"]/value)[1]', 'VARCHAR(128)') AS replica_name,
+            xel.value('(data[@name="previous_state"]/text)[1]', 'VARCHAR(50)')             AS previous_state,
+            xel.value('(data[@name="current_state"]/text)[1]', 'VARCHAR(50)')              AS current_state
+        FROM (
+            SELECT CAST(event_data AS XML) AS event_data
+            FROM sys.fn_xe_file_target_read_file(N'AlwaysOn_health*.xel', NULL, NULL, NULL)
+            WHERE object_name = 'availability_replica_state_change'
+        ) AS ef
+        CROSS APPLY event_data.nodes('event') AS xevents(xel)
+        WHERE xel.value('(@timestamp)[1]', 'DATETIME2') >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+        ORDER BY event_time_utc DESC
+        OPTION (MAXDOP 1);
+    END TRY
+    BEGIN CATCH
+        SELECT 'AlwaysOn_health event files not read: ' + ERROR_MESSAGE() AS info_message;
+    END CATCH
 
     -- Also check SQL Server error log for AG-related errors (requires elevated permissions)
     -- Error 19407: lease timeout
@@ -386,7 +400,7 @@ END
 | Error 19407 in error log | **Lease timeout** — the AG lease between SQL Server and WSFC expired. Common causes: CPU starvation, VM live migration, clock skew, or aggressive `health_check_timeout`. |
 | Error 35206 in error log | **Connection timeout** — a replica connection timed out. Check network connectivity and `session_timeout` setting (Step 2). |
 | Error 35201 in error log | **AG join error** — a database failed to join the AG. Check database state, log chain, and seeding (Step 11). |
-| No AlwaysOn_health session running | The `AlwaysOn_health` XE session is not active. Enable it with `ALTER EVENT SESSION AlwaysOn_health ON SERVER STATE = START;` — it is critical for AG diagnostics. |
+| `alwayson_health_session` = 'not running' | The `AlwaysOn_health` XE session is not active. Enable it with `ALTER EVENT SESSION AlwaysOn_health ON SERVER STATE = START;` — it is critical for AG diagnostics. |
 
 ---
 
@@ -604,7 +618,9 @@ IF @EngineEdition NOT IN (5, 12)
 BEGIN
     SELECT
           ag.name                                      AS ag_name
-        , DB_NAME(drs.database_id)                     AS database_name
+        , COALESCE(adc.database_name, pss.local_database_name, DB_NAME(drs.database_id)) AS database_name
+        , das.operation_id
+        , das.is_source
         , drs.is_primary_replica
         , drs.synchronization_state_desc               AS sync_state
         , drs.synchronization_health_desc              AS sync_health
@@ -613,7 +629,7 @@ BEGIN
         , das.completion_time                          AS seeding_completion_time
         , das.failure_state_desc
         , pss.internal_state_desc                      AS physical_seeding_state
-        , CAST(pss.transfer_rate_bytes_per_second / 1024 / 1024 AS DECIMAL(10,1)) AS transfer_rate_mb_sec
+        , CAST(pss.transfer_rate_bytes_per_second / 1048576.0 AS DECIMAL(10,1)) AS transfer_rate_mb_sec
         , CAST(pss.transferred_size_bytes / 1048576 AS BIGINT)   AS transferred_mb
         , CAST(pss.database_size_bytes / 1048576 AS BIGINT)      AS database_size_mb
         , CAST(
@@ -622,15 +638,20 @@ BEGIN
           AS DECIMAL(5,1))                             AS pct_complete
         , pss.start_time_utc                           AS physical_start_time_utc
         , pss.end_time_utc                             AS physical_end_time_utc
-        , pss.error_code
+        , das.error_code
+        , pss.failure_code
+        , pss.failure_message
     FROM sys.dm_hadr_automatic_seeding AS das
+    JOIN sys.availability_groups AS ag ON ag.group_id = das.ag_id
     LEFT JOIN sys.dm_hadr_physical_seeding_stats AS pss
-        ON das.ag_id = pss.ag_id
-       AND das.ag_db_id = pss.ag_db_id
-    JOIN sys.dm_hadr_database_replica_states AS drs
-        ON das.ag_db_id = drs.group_database_id
-    JOIN sys.availability_groups AS ag
-        ON drs.group_id = ag.group_id
+        ON pss.local_physical_seeding_id = das.operation_id
+    LEFT JOIN sys.availability_databases_cluster AS adc
+        ON adc.group_id = das.ag_id AND adc.group_database_id = das.ag_db_id
+    -- Keep the operation even before the receiving replica has a database state row.
+    LEFT JOIN sys.dm_hadr_database_replica_states AS drs
+        ON drs.group_id = das.ag_id AND drs.group_database_id = das.ag_db_id
+       AND ((das.is_source = 1 AND drs.replica_id = das.ag_remote_replica_id)
+         OR (das.is_source = 0 AND drs.is_local = 1))
     WHERE das.start_time IS NOT NULL
       AND ag.name = COALESCE(NULLIF('{{AGName}}', ''), ag.name)
     ORDER BY das.start_time DESC
@@ -644,8 +665,8 @@ END
 |-----------|--------|
 | `failure_state_desc` IS NOT NULL | Seeding failed. Common error codes: 3257 (disk full — free space on secondary), 33111 (certificate missing — configure endpoint certificates), 17 (timeout — check network). |
 | `transfer_rate_mb_sec` < 10 on fast network | Network bottleneck during seeding. Check if other AG traffic is competing, or if network bandwidth is limited between replicas. |
-| `pct_complete` stuck at same value | Seeding may be stalled. Check `error_code` for details. Cancel and retry, or switch to manual seeding via backup/restore. |
-| `seeding_state` = 'completed' but `sync_state` != 'SYNCHRONIZED' | Seeding finished but database hasn't caught up. Allow time for redo to process, or check redo thread (Step 9). |
+| `pct_complete` unchanged during transfer | Compare transferred bytes across samples. This ratio uses allocated database size and can stay below 100 even on success. Use `seeding_state` and `physical_seeding_state` to determine completion. Check `error_code`, `failure_code` and `failure_message` before deciding whether to retry. |
+| `seeding_state` = 'COMPLETED' but `sync_state` != 'SYNCHRONIZED' | Check the receiving replica and its availability mode. An asynchronous replica can remain `SYNCHRONIZING` after seeding. A missing sync state can mean the replica is still joining. |
 | `transfer_rate_mb_sec` / `pct_complete` are NULL | Physical seeding stats not available — seeding may have completed and stats expired, or `sys.dm_hadr_physical_seeding_stats` is not populated on this replica. Use `seeding_state` and `seeding_completion_time` for status. |
 | No rows returned | No automatic seeding in progress or history. If expecting seeding, verify `seeding_mode` = 'AUTOMATIC' in Step 2 and check AG error log. |
 

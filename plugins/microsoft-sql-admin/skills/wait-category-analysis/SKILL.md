@@ -1,13 +1,13 @@
 ---
 name: wait-category-analysis
-description: "Use when the user asks why queries are slow in terms of waits: which wait categories (lock, CPU, IO, memory, network) dominate now or recently. Requires Query Store with wait stats capture."
+description: "Use when the user asks which waits (lock, CPU, IO, memory or network) are slowing queries. For live blockers use `check-live-blocking`, for one slow query use `slow-query-investigation`, and for server-wide pressure use `resource-usage-sqlserver`."
 argument-hint: "[LookbackMinutes] [TopN] [SnapshotDurationSeconds]"
 ---
 
 # Wait Category Analysis
 
 > Determines **why** queries are slow by categorizing waits into Lock, CPU, IO, Memory, or Network.
-> Use after running `query-store-volatile-historical-slow-queries-comparison` (Step 1) to diagnose root cause.
+> For a historical query regression, this can follow `query-store-volatile-historical-slow-queries-comparison`.
 
 ## Required tools
 
@@ -24,7 +24,7 @@ argument-hint: "[LookbackMinutes] [TopN] [SnapshotDurationSeconds]"
 
 ## Prerequisites
 
-- Connected to a database with Query Store enabled and wait stats capture ON.
+- Connect to the affected database with permission to inspect its requests. Historical analysis also needs captured Query Store wait statistics.
 
 ## Parameters
 
@@ -46,7 +46,7 @@ argument-hint: "[LookbackMinutes] [TopN] [SnapshotDurationSeconds]"
 
 ## Workflow
 
-Execute all steps in order. Load and execute queries from [references/queries.md](references/queries.md) — run the SQL exactly as written.
+For a current complaint, verify the database and run the [live request query](references/queries.md#current-requests-in-the-affected-database) before sampling cumulative counters. Match the affected client to its request and wait. Follow positive blocking session IDs through `check-live-blocking` to the head, including a sleeping session holding an open transaction. If the client's activity is missing or visibility is restricted, report that limit. For a historical complaint, start with the Query Store steps.
 
 ---
 
@@ -59,8 +59,7 @@ Detects engine edition and validates Query Store is enabled with wait stats capt
 |------------|--------|
 | `is_unsupported_dw = 1` | **Stop** — skill does not apply to SQL DW, Synapse serverless, or Fabric Warehouse/Lakehouse endpoints |
 | `has_instance_wait_stats = 0` (Azure SQL DB / Fabric SQL DB) | Skip Step 2 — use Step 3 instead |
-| Query Store not `READ_WRITE` | Enable: `ALTER DATABASE CURRENT SET QUERY_STORE = ON` |
-| `wait_stats_capture_mode = OFF` | Enable: `ALTER DATABASE CURRENT SET QUERY_STORE (WAIT_STATS_CAPTURE_MODE = ON)` |
+| Query Store is read-only or capture is off | Inspect any retained history for the incident window. Continue live inspection independently. |
 
 Save `engine_edition` and `has_instance_wait_stats` for routing.
 
@@ -72,7 +71,7 @@ Save `engine_edition` and `has_instance_wait_stats` for routing.
 > **This query takes `{{SnapshotDurationSeconds}}` seconds** — inform the user before executing.
 
 Load and execute from [references/queries.md](references/queries.md#step-2-instance-level-wait-snapshot).
-Takes two snapshots of `sys.dm_os_wait_stats` separated by `{{SnapshotDurationSeconds}}` seconds and diffs them for accurate current-window waits.
+The delta shows waits that completed across the instance during the sample. A request that stays blocked throughout can contribute no completed wait time. Verify a leading wait against the affected database and client before attributing it to the incident.
 
 ---
 
@@ -116,7 +115,7 @@ Read [references/report-template.md](references/report-template.md) before prese
 
 ## Root Cause Assessment
 
-Read [references/root-cause-guide.md](references/root-cause-guide.md) to determine the primary root cause based on the dominant wait category and identify recommended next steps.
+Use the [root cause guide](references/root-cause-guide.md) to interpret waits linked to the affected workload. State what observation would confirm recovery.
 
 The [Wait Stats Auxiliary Mapping Table](references/root-cause-guide.md#wait-stats-auxiliary-mapping-table) maps individual wait types to categories with explanations — use it when interpreting results in the report.
 

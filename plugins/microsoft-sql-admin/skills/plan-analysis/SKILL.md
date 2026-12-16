@@ -6,6 +6,8 @@ argument-hint: "[ShowplanFilePath]"
 
 # Execution Plan Analysis
 
+For XML queries with ODBC `sqlcmd`, use `sqlcmd -I` to enable `QUOTED_IDENTIFIER`.
+
 Use this skill when the user wants to understand or analyze a SQL Server execution plan. This provides plan summaries, operator cost rankings, and bottleneck identification — all without executing any queries.
 
 ## When to Use
@@ -31,6 +33,8 @@ Use this skill when the user wants to understand or analyze a SQL Server executi
 
 With SQL Tools MCP, do not send `GO` separators to `mssql_execute_query`, and do not rely on session SET options surviving a second tool call. That tool accepts raw T-SQL, not a sqlcmd script. Prefer `getEstimatedShowplanForQuery` for estimated-plan retrieval; it is in the server's default tool set, so when it is missing the host has filtered the tools or runs an older build. Use `getShowplanWithExecutionStatsForQuery` only with explicit authorization to execute the workload. Call a plan tool once per plan and reuse its result; do not loop re-running the statement through `mssql_execute_query` to compare variants. Otherwise use supplied plan XML or a verified same-session `sqlcmd` capture. Keep estimated-plan capture separate from execution.
 
+
+**Azure SQL Database: one database per connection.** A connection is to one database. From a user database, `sys.databases` lists only that database and `master`, `DB_ID('<other database>')` is `NULL`, and `USE` and three-part names are refused (errors 40508 and 40515). Object names, Query Store and the catalog views used here resolve in the database you are connected to. When the user names another database, open a connection to it by name (the SQL tool's connect call, or `sqlcmd -d <database>`) and investigate there. Never report that a database does not exist because the current one does not list it; `sys.databases` in `master` lists them all.
 
 ## Workflow
 
@@ -66,9 +70,18 @@ and eligible in the requested scope.
 If the user provides a `.sqlplan` or `.xml` file path, read that file directly (it is showplan XML).
 
 If the user provides a query instead:
+- For runtime questions (actual rows, grants or spills), first use already captured
+  evidence when metadata inspection is authorized. Reading a matching last actual
+  plan from `sys.dm_exec_query_plan_stats` does **not** execute the workload.
+  Follow [existing actual-plan evidence](references/existing-actual-plan.md) for
+  bounded retrieval, statement matching and missing-capture limits. Query Store's
+  compiled plan XML alone is not an actual runtime plan. Do not enable capture,
+  change settings or rerun a query to fill gaps without the required authorization.
 - By default, get the **estimated plan**. This compiles without executing the workload; compilation can still take locks or trigger statistics work. With `sqlcmd` or a verified batch-aware host, send all of the following in **one session**, with each `SET SHOWPLAN_XML` in its own batch:
 
   ```sql
+  SET NOCOUNT ON;
+  GO
   SET SHOWPLAN_XML ON;
   GO
   <the user's query>
@@ -77,8 +90,8 @@ If the user provides a query instead:
   GO
   ```
 
-  The query is compiled but not executed; the result is one row per statement with a single XML column containing the showplan. **Never** send the query in a separate request on the assumption that `SHOWPLAN_XML` is still on: if the tool does not keep the session, the query would execute. If the tool cannot send `GO`-separated batches in one request or keep a session, use `sqlcmd` or ask the user to capture the estimated plan.
-- Only get the **actual plan** (with runtime statistics) if the user explicitly agrees to execute the query. **Require explicit authorization; reuse authorization already given for this scope** — the query runs against the database and may be long-running or resource-intensive:
+  The query is compiled but not executed; the result is one row for the batch, a single XML column whose showplan holds every statement of the batch. With `sqlcmd`, add `-y 0`, or the XML column is cut at 256 characters; with `-y 0` and the `SET NOCOUNT ON` batch, the output (`-o <file>.sqlplan`) is the plan document alone, which the calculator below can read. **Never** send the query in a separate request on the assumption that `SHOWPLAN_XML` is still on: if the tool does not keep the session, the query would execute. If the tool cannot send `GO`-separated batches in one request or keep a session, use `sqlcmd` or ask the user to capture the estimated plan.
+- To capture a **new actual plan by executing the query**, require explicit authorization; reuse authorization already given for this scope. The query runs against the database and may be long-running or resource-intensive:
 
   ```sql
   SET STATISTICS XML ON;
@@ -91,7 +104,7 @@ If the user provides a query instead:
 
 ### Step 2: Plan Summary
 
-Read the showplan XML (namespace `http://schemas.microsoft.com/sqlserver/2004/07/showplan`) and build a high-level overview for each statement (`StmtSimple` element):
+Read the showplan XML (namespace `http://schemas.microsoft.com/sqlserver/2004/07/showplan`) and build a high-level overview for each statement (`StmtSimple` or `StmtCond` with a plan under `Condition/QueryPlan`):
 - Statement text — `StatementText` attribute
 - Total estimated cost — `StatementSubTreeCost` attribute
 - Degree of parallelism (DOP) — `DegreeOfParallelism` attribute on `QueryPlan` (absent or 1 for serial plans)
@@ -104,9 +117,9 @@ The ranking and bottleneck procedures below work on the `RelOp` elements of the 
 - **Own cost** = the operator's `EstimatedTotalSubtreeCost` minus the sum of its direct child `RelOp`s' `EstimatedTotalSubtreeCost` (floor at 0).
 - **Cost %** = own cost ÷ the statement's `StatementSubTreeCost` × 100.
 
-For reproducible ranking, prefer the bundled local Python 3 helper: `python scripts/plan_costs.py <plan.sqlplan> --top 5` (resolve the script relative to this skill). It rejects DTD/entity declarations, duplicate IDs and invalid statement costs, keeps statements separate, uses decimal arithmetic, floors own cost at zero, and breaks ties by NodeId. Run it on the complete supplied XML; do not manually retype a large plan. Record parser failures instead of inventing a ranking. This reads a local file and does not execute SQL. Estimated cost is not elapsed time or proof of a runtime bottleneck. If Python is unavailable, explicitly use the same calculation rules below.
+For reproducible ranking, prefer the bundled local Python 3 helper: `python scripts/plan_costs.py <plan.sqlplan> --top 5` (resolve the script relative to this skill). It rejects DTD/entity declarations, duplicate IDs and invalid statement costs, skips statements that have neither a cost nor a plan (the `SET`, `DECLARE` and control-of-flow statements of a procedure plan), keeps statements separate, uses decimal arithmetic, floors own cost at zero, and breaks ties by NodeId. Run it on the complete supplied XML; do not manually retype a large plan. Record parser failures instead of inventing a ranking. This reads a local file and does not execute SQL. Estimated cost is not elapsed time or proof of a runtime bottleneck. If Python is unavailable, explicitly use the same calculation rules below.
 
-You can also let SQL Server do the arithmetic (read-only; the agent substitutes the plan XML as a Unicode string literal, doubling any single quotes):
+For statements without an Adaptive Join, SQL Server can also calculate the ranking. Supply the plan XML as a Unicode string literal and double any embedded single quotes.
 
 ```sql
 DECLARE @plan xml = N'<ShowPlanXML ...>'; -- substitute XML, escape single quotes
@@ -115,14 +128,14 @@ SELECT s.value('@StatementId', 'int') AS StatementId,
        r.value('@NodeId', 'int') AS NodeId,
        r.value('@PhysicalOp', 'nvarchar(128)') AS PhysicalOp,
        CASE WHEN c.RawOwnCost < 0 THEN 0 ELSE c.RawOwnCost END AS OwnCost
-FROM @plan.nodes('//StmtSimple') AS statements(s)
-CROSS APPLY s.nodes('QueryPlan//RelOp') AS operators(r)
-CROSS APPLY (SELECT r.value('@EstimatedTotalSubtreeCost', 'decimal(38,15)')
-    - ISNULL(r.value('sum(*/RelOp/@EstimatedTotalSubtreeCost)', 'decimal(38,15)'), 0)) AS c(RawOwnCost)
+FROM @plan.nodes('//*[self::StmtSimple or self::StmtCond]') AS statements(s)
+CROSS APPLY s.nodes('(QueryPlan, Condition/QueryPlan)//RelOp') AS operators(r)
+CROSS APPLY (SELECT CAST(r.value('@EstimatedTotalSubtreeCost', 'float') AS decimal(38,15))
+    - CAST(ISNULL(r.value('sum(*/RelOp/@EstimatedTotalSubtreeCost)', 'float'), 0) AS decimal(38,15))) AS c(RawOwnCost)
 ORDER BY StatementId, OwnCost DESC, NodeId;
 ```
 
-For a plan with several statements, analyze each `StmtSimple` separately.
+For a plan with several statements, analyze each `StmtSimple` and `StmtCond` separately.
 
 **For bottleneck investigation** ("find bottlenecks", "why is this query slow?", "identify performance issues", "where to focus optimization"):
 
@@ -138,8 +151,8 @@ For a plan with several statements, analyze each `StmtSimple` separately.
 **For operator cost ranking** ("top expensive operators", "rank operators by cost", "most costly operators", "which operator takes the most time"):
 
 Rank the `RelOp` operators by own cost (cost %), highest first.
-- **Estimated cost** ranking works for all plans.
-- **Elapsed time** ranking is only available when the plan includes actual execution statistics (i.e., an actual plan captured with `SET STATISTICS XML ON`). Do not use elapsed time on estimated-only plans. Use `ActualElapsedms` from `RunTimeInformation/RunTimeCountersPerThread` (take the maximum across threads). For row-mode operators this value includes the time of their child operators, so subtract the children's elapsed time to get the operator's own time; batch-mode operators (`ActualExecutionMode="Batch"`) report only their own time.
+- For an estimated **Adaptive Join**, describe the common input and the alternative hash and nested loops paths. Report operator names, node IDs and their inclusive subtree estimates. Adding the costs of both alternatives double counts work. Whole-plan operator percentages and bottleneck coverage are unavailable for that statement.
+- **Elapsed time** ranking is only available when the plan includes actual execution statistics, whether supplied, retrieved from an existing capture, or captured during authorized execution. Do not use elapsed time on estimated-only plans. Use `ActualElapsedms` from `RunTimeInformation/RunTimeCountersPerThread` (take the maximum across threads). For row-mode operators this value includes the time of their child operators, so subtract the children's elapsed time to get the operator's own time; batch-mode operators (`ActualExecutionMode="Batch"`) report only their own time.
 - For CPU time questions, read the plan XML directly for `ActualCPUms` attributes.
 
 **For plan metadata questions** (warnings, indexes used, row counts, tables accessed, missing indexes, UDFs/TVFs, special optimizations):
@@ -148,7 +161,7 @@ Do NOT run the ranking or bottleneck procedures — read the plan XML directly. 
 - Warnings → `<Warnings>` elements
 - Indexes used → `IndexScan`/`IndexSeek` nodes
 - Tables accessed → table references from operator nodes
-- Estimated vs actual rows → `EstimateRows` vs `ActualRows` attributes
+- Estimated vs actual rows → `EstimateRows` is for one execution of the operator and `ActualRows` (summed over `RunTimeCountersPerThread`) for all of them: compare `ActualRows` with `EstimateRows` × (`EstimateRebinds` + `EstimateRewinds` + 1), the estimated executions, or `ActualRows` ÷ `ActualExecutions` with `EstimateRows`
 - Missing index hints → `<MissingIndexes>` elements
 - UDFs/TVFs → `ScalarFunction`/`TableValuedFunction` operators
 - Top operators by logical/physical reads → `ActualLogicalReads`/`ActualPhysicalReads` from `<RunTimeCountersPerThread>`

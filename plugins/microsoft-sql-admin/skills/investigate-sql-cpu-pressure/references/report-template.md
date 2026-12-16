@@ -51,8 +51,8 @@ state-viewing permissions, empty live/plan-cache results are visibility-limited.
 
 ### Step 2 — Real-Time CPU Pressure Summary
 
-| Session | Request | Status | CPU (ms) | Elapsed (ms) | Wait Type | Wait (ms) |
-|---------|---------|--------|----------|--------------|-----------|-----------|
+| Session | Request | Database | Host | Status | CPU (ms) | Elapsed (ms) | Wait Type | Wait (ms) |
+|---------|---------|----------|------|--------|----------|--------------|-----------|-----------|
 {{Top {{TopN}} rows. CPU time can exceed elapsed time for parallel requests because it is
 cumulative across workers; do not derive "non-CPU time" by subtracting them. If diagnostic
 permissions are insufficient or unknown, do not claim that zero visible rows mean no active
@@ -66,6 +66,7 @@ CPU-consuming sessions.}}
 #### Session {{session_id}} — {{status}}
 - **CPU**: {{cpu_time_ms}} ms | **Elapsed**: {{elapsed_time_ms}} ms
 - **Request**: {{request_id}} | **Wait**: {{wait_type}} ({{wait_time_ms}} ms)
+- **Database / host / program**: {{database_name}} / {{host_name}} / {{program_name}}
 - **Object**: {{object_name}}
 
 query_hash:
@@ -74,16 +75,16 @@ query_hash:
 
 ### Step 4 — Historical Top CPU Consumers (Plan Cache)
 
-| Executions | Total CPU (ms) | CPU/Exec (ms) | Max CPU (ms) | Last Exec | Database | Object |
-|------------|---------------|---------------|--------------|-----------|----------|--------|
-{{Top {{TopN}} rows. Flag CPU/Exec > 5000ms as high per-execution cost.}}
+| Query hash | Statements | Executions | Total CPU (ms) | CPU/Exec (ms) | Max CPU (ms) | Last Exec | Database | Object |
+|------------|------------|------------|---------------|---------------|--------------|-----------|----------|--------|
+{{Top {{TopN}} rows. Flag CPU/Exec > 1000ms as high per-execution cost.}}
 
-{{If using database-scoped Query Store instead of plan cache:}}
+{{If Query Store was read (database-scoped path, or with the plan cache on the server-DMV path):}}
 ### Step 4 — Recently Active Captured Queries (Query Store)
 
 Query Store state: {{READ_WRITE / READ_ONLY / READ_CAPTURE_SECONDARY / OFF / ERROR}}
-| Query ID | Plan ID | Executions | Recorded CPU (ms) | CPU/Exec (ms) | Last Exec | Object |
-|----------|---------|------------|-------------------|---------------|-----------|--------|
+| Query hash | Object | Statements | Executions | Failed/aborted | Recorded CPU (ms) | % of recorded | CPU/Exec (ms) | Last Exec | Query ID / Plan ID |
+|------------|--------|------------|------------|----------------|-------------------|---------------|---------------|-----------|--------------------|
 {{Top {{TopN}} rows, if any. The CPU totals can include executions earlier
 than the lookback due to runtime-stats interval aggregation. No rows does not
 rule out high instance CPU or uncaptured workload.}}
@@ -118,8 +119,8 @@ Unavailable plans and requests outside this snapshot are not ruled out."
 
 {{If rows returned:}}
 
-| Session | Request | CPU (ms) | Wait Type | Implicit Conv | Spill | Missing Idx | Key Lookup | Scalar UDF | Object |
-|---------|---------|----------|-----------|:---:|:---:|:---:|:---:|:---:|--------|
+| Session | Request | Database | CPU (ms) | Wait Type | Implicit Conv | Spill | Missing Idx | Key Lookup | Scalar UDF | Object |
+|---------|---------|----------|----------|-----------|:---:|:---:|:---:|:---:|:---:|--------|
 {{One row per session. Mark each flag column as ✓ (1) or blank (0).}}
 
 {{For each session, list the detected smells and their recommended fixes using `references/plan-smell-reference.md`.}}

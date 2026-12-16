@@ -1,6 +1,6 @@
 # Microsoft Azure SQL Database container
 
-`microsoft-azuresqldb-container` · Version 1.0.0
+`microsoft-azuresqldb-container` · Version 1.1.0
 
 Develop and test applications locally with the Azure SQL Database container, including setup, secure connections, schema and data management, CI, migration from SQL Server containers, local-to-cloud workflows, APIs, and RAG.
 
@@ -16,7 +16,7 @@ is published in [`microsoft/microsoft-sql`](https://github.com/microsoft/microso
 | `azuresql-db-connections` | Use when hardening an app's data layer: connections drop or time out under load, add pooling and retry with backoff for transient faults, Max Pool Size. |
 | `azuresql-db-container` | Use when running Azure SQL Database or any SQL/mssql container locally for dev or CI. |
 | `azuresql-db-dab` | Use when asked for an API over existing tables ('give me an API for this database', REST and GraphQL without code), or to run a local Data API builder endpoint on the Azure SQL Database container. |
-| `azuresql-db-faq` | Use when asking what the local Azure SQL Database container (Private Preview) supports or why it differs from the cloud. |
+| `azuresql-db-faq` | Use when asking what the local Azure SQL Database container (public preview) supports or why it differs from the cloud. |
 | `azuresql-db-feedback` | Use when an azuresql-db-* skill or the Azure SQL Database container misbehaved, lacks something, or you worked around it. |
 | `azuresql-db-from-sql-server` | Use when a project runs mcr.microsoft.com/mssql/server in Docker or compose and local dev should behave like Azure SQL Database. |
 | `azuresql-db-functions` | Use when building a serverless CRUD API or reacting to row changes with Azure Functions on the local Azure SQL Database container. |

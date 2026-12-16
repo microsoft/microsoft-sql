@@ -12,10 +12,16 @@ connection string changes. Nothing else.
 This works because the local container is the **Azure SQL Database engine**, not
 the SQL Server image. `SELECT SERVERPROPERTY('EngineEdition')` returns `5`
 and `SERVERPROPERTY('Edition')` returns `'SQL Azure'`, the same as the cloud. So
-the SQL surface your code depends on is the same in both places.
+the SQL surface your code depends on is the same in both places. The container
+is not the managed service, though: the product FAQ lists what it does not
+include (auditing, Change Data Capture, Change Event Streaming and Azure Key
+Vault integration among them), and some of the service's monitoring views
+(`sys.dm_db_resource_stats`, `sys.dm_user_db_resource_governance`,
+`sys.dm_db_wait_stats`) are absent locally (`Msg 208`), so code that depends on
+one of those is checked in the cloud, not locally.
 
 The container image is
-`sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`, and inside it `sqlcmd` is at
+`mcr.microsoft.com/mssql/azure-sql-db-server:latest`, and inside it `sqlcmd` is at
 `/opt/mssql-tools18/bin/sqlcmd`. The container cannot stand in for the cloud half of the parity
 claim, the connection string and its Microsoft Entra ID and managed identity setup, so validate
 against a real Azure SQL Database once before declaring readiness.
@@ -30,6 +36,11 @@ SQL server. Same binaries, same queries, same schema.
 If you find yourself editing queries, drivers, or schema to "make it work in
 Azure", stop: that is a bug. The only thing that legitimately differs is the
 connection string (and, with it, the auth method).
+
+The principal moves with the auth method. Locally the app runs as `sa`, which may
+do anything; in the cloud it runs as its Entra identity, which may do only what it
+was granted. A statement `sa` runs can be refused there for permission (`Msg 229`,
+`262`, `297` or `1088`): the fix is a grant or a deployment step, not a code change.
 
 ## The single env var, two values
 
@@ -84,12 +95,14 @@ up the cloud side, since it carries the token flow and the per-stack auth setup.
 Just enough to run the examples on a fresh container. For full detail see the
 **azuresql-db-container** skill.
 
-- Image: `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`
-  (x64, `linux/amd64`). Private preview registry: run
-  `docker login sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io` first using the shared
-  pull-only credentials provided to the Private Preview cohort (get them by signing up at https://aka.ms/sqldbcontainerpreview-signup; they may rotate). Registry and tag are
-  provisional during Private Preview.
-- On a non-x64 host, add `--platform linux/amd64`.
+- Image: `mcr.microsoft.com/mssql/azure-sql-db-server:latest`,
+  public on Microsoft Container Registry. There is nothing to sign up for and no
+  `docker login`. The container is a public preview for development, testing,
+  CI and demos, not production.
+- The image has native `linux/amd64` and `linux/arm64` variants and the container
+  runtime picks the one that matches the host, so do not pass `--platform`. On an
+  ARM64 host the native image does not yet have full-text search, PolyBase
+  Parquet or extensibility runtimes; those are x64 only for now.
 - Required env: `ACCEPT_EULA=Y` and a complex `MSSQL_SA_PASSWORD`
   (8+ chars, upper/lower/digit/symbol). Engine listens on 1433.
 - **The engine does not auto-create databases.** You must
@@ -106,31 +119,84 @@ Just enough to run the examples on a fresh container. For full detail see the
 - `IDENTITY` columns behave here as they do in the cloud. The examples below use
   `INT IDENTITY PRIMARY KEY` unchanged against both, which is one of the places a
   rewrite is usually and needlessly proposed.
-- Avoid `USE` to switch databases. In a user-database session (the
-  Azure-faithful context where you develop), `USE` returns `Msg 40508`, exactly
-  as in Azure SQL Database in the cloud. A `master` connection is a provisioning
-  session where the Azure statement filter is not enforced, so `USE` appears to work there, but `master` is for provisioning
-  only, not application work. Always select the target database in the connection
+- `USE` cannot switch databases here. Naming another database returns
+  `Msg 40508`, from a user-database session and from a `master` connection alike,
+  exactly as in Azure SQL Database in the cloud. Always select the target database in the connection
   string (`Database=appdb`, or `-d appdb` for sqlcmd).
 
 ## Start the container and provision appdb (canonical recipe)
 
-Run this once. It picks a free host port, adds `--platform` only when needed,
+Run this once. It picks a free host port,
 waits for real readiness, and provisions `appdb` inside the retry loop. The
 `-b -l 2` makes a transient startup error (for example `Msg 913`) set the exit
 code so the loop retries instead of masking it.
 
 ```bash
-# Pick a free host port and add the platform flag only on a non-x64 host (works in bash and zsh).
-HOST_PORT=1433; while lsof -nP -iTCP:"$HOST_PORT" -sTCP:LISTEN >/dev/null 2>&1; do HOST_PORT=$((HOST_PORT+1)); done
-PLATFORM=(); case "$(docker info -f '{{.Architecture}}' 2>/dev/null)" in x86_64|amd64) ;; *) PLATFORM=(--platform linux/amd64);; esac
-: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD before running this recipe}"; export MSSQL_SA_PASSWORD
-docker rm -f sqldb 2>/dev/null
-docker run -d --name sqldb "${PLATFORM[@]}" -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
-  -p "127.0.0.1:$HOST_PORT:1433" sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-until SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec -e SQLCMDPASSWORD sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;" >/dev/null 2>&1; do sleep 2; done
-echo "ready on localhost,$HOST_PORT"
+# Run in Bash or zsh. Set HOST_PORT explicitly if Python 3 is unavailable.
+start_azure_sql() {
+  local name image current port id endpoint attempt failures ready last_error
+  export MSYS_NO_PATHCONV=1
+  if [ -z "${MSSQL_SA_PASSWORD:-}" ]; then
+    echo "Set MSSQL_SA_PASSWORD before starting the container." >&2
+    return 1
+  fi
+  export MSSQL_SA_PASSWORD SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
+  name=${CONTAINER_NAME:-sqldb}
+  image=mcr.microsoft.com/mssql/azure-sql-db-server
+  if current=$(docker container inspect --format '{{.Config.Image}}' "$name" 2>/dev/null); then
+    case "$current" in
+      "$image"|"$image":*|"$image"@*) ;;
+      *) echo "Container $name uses $current. Choose a new CONTAINER_NAME." >&2; return 1 ;;
+    esac
+    docker start "$name" >/dev/null || return 1
+  else
+    port=${HOST_PORT:-}
+    if [ -z "$port" ]; then
+      port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])') || return 1
+    fi
+    id=$(docker create --name "$name" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
+      -p "127.0.0.1:${port}:1433" "${image}:latest") || return 1
+    if ! docker start "$id" >/dev/null; then
+      # Only this newly created container belongs to this attempt.
+      docker rm "$id" >/dev/null
+      echo "Start failed. Check the port or unset HOST_PORT before retrying." >&2
+      return 1
+    fi
+  fi
+  endpoint=$(docker port "$name" 1433/tcp) || return 1
+  case "$endpoint" in
+    127.0.0.1:*) ;;
+    *) echo "Check the port mapping for $name before connecting." >&2; return 1 ;;
+  esac
+  port=${endpoint#127.0.0.1:}
+  case "$port" in ''|*[!0-9]*) echo "Expected one loopback port." >&2; return 1 ;; esac
+  failures=0
+  ready=false
+  for ((attempt=1; attempt<=60; attempt++)); do
+    if [ "$(docker inspect --format '{{.State.Running}}' "$name")" != true ]; then
+      echo "Container $name stopped. Check its logs." >&2
+      return 1
+    fi
+    if last_error=$(docker exec -e SQLCMDPASSWORD "$name" /opt/mssql-tools18/bin/sqlcmd \
+        -S localhost -U sa -d master -C -b -l 2 -t 10 \
+        -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" 2>&1); then
+      ready=true
+      break
+    fi
+    case "$last_error" in
+      *"Login failed"*) failures=$((failures+1)); if [ "$failures" -ge 5 ]; then break; fi ;;
+      *) failures=0 ;;
+    esac
+    sleep 2
+  done
+  if [ "$ready" != true ]; then
+    printf '%s\n' "$last_error" >&2
+    return 1
+  fi
+  export HOST_PORT="$port"
+  echo "ready on localhost,$HOST_PORT"
+}
+start_azure_sql
 ```
 
 Then point the app at it, using the `HOST_PORT` the loop settled on:
@@ -164,7 +230,11 @@ work.
 Each example assumes `appdb` already exists (provisioned by the recipe above) and
 reads `SQL_CONNECTION_STRING` from the environment. It creates a table if needed
 and runs a **parameterized** CRUD transaction. Run it once with the local string,
-then again with the cloud string: identical code, identical result.
+then again with the cloud string: identical code, identical result, provided the
+table already exists in the cloud. The identity the reference provisions holds
+`db_datareader` and `db_datawriter`, which cannot create it (`Msg 262, CREATE TABLE
+permission denied`), so deploy the schema first with a principal that can, and the
+guarded `CREATE` is then skipped.
 
 ### Node (mssql)
 
@@ -224,8 +294,9 @@ try {
     // READ
     var sel = new SqlCommand("SELECT id, title, done FROM dbo.todo WHERE id = @id;", conn, tx);
     sel.Parameters.AddWithValue("@id", id);
-    using var r = sel.ExecuteReader();
-    while (r.Read()) Console.WriteLine($"{r["id"]} {r["title"]} {r["done"]}");
+    using (var r = sel.ExecuteReader()) {
+        while (r.Read()) Console.WriteLine($"{r["id"]} {r["title"]} {r["done"]}");
+    }
     tx.Commit();
 } catch { tx.Rollback(); throw; }
 ```
@@ -236,13 +307,21 @@ Open [references/auth-local-vs-cloud.md](references/auth-local-vs-cloud.md) when
 Python, or when you are ready to deploy, because a third stack and the deployment checklist live
 there rather than here.
 
+For pyodbc with ODBC Driver 18, the cloud managed-identity keyword is
+`Authentication=ActiveDirectoryMsi`, not `ActiveDirectoryDefault`. Keep the
+existing pyodbc implementation when that is the requested stack; the SqlClient
+default-credential keyword above is not an ODBC keyword.
+
 ## Validation rules
 
 - `appdb` must exist before the app connects. Provision it on `master` first
   (the recipe does this). The engine never auto-creates it.
 - The app reads exactly one connection variable, `SQL_CONNECTION_STRING`.
-- Local string uses SA auth + `TrustServerCertificate=true`; cloud string uses
-  `Authentication=Active Directory Default` + `Encrypt=true`.
+- Local string uses SQL auth with trust for the container's self-signed
+  certificate; cloud uses the chosen driver's supported Entra mode, encryption
+  on and no certificate-trust override. SqlClient supports
+  `Authentication=Active Directory Default`; pyodbc/ODBC managed identity uses
+  `Authentication=ActiveDirectoryMsi` with `Encrypt=yes`.
 - The .NET-style string spells the keywords `User Id=` / `Password=` / `Database=` as house style. `Uid=` / `Pwd=` are valid synonyms, so they are not a failure. An ODBC string keeps ODBC's own `Uid=` / `Pwd=`.
 - Switching environments changes the connection string only. The diff to app
   code between local and cloud is zero lines.
@@ -280,14 +359,15 @@ A missing command, an older version, or a nonzero version check is a prerequisit
 - Do not use the SQL Server image `mcr.microsoft.com/mssql/server`. If you
   were about to, stop and use the image above; this is the Azure SQL engine.
 - Do not connect to `Database=appdb` before creating it on `master`.
-- Do not use `USE appdb` to switch databases; a user-database session returns
-  `Msg 40508`, exactly as in Azure SQL Database in the cloud. Select the target
+- Do not use `USE appdb` to switch databases; every session that is not already
+  in `appdb` rejects it with `Msg 40508`, a `master` connection included,
+  exactly as in Azure SQL Database in the cloud. Select the target
   database in the connection string (`Database=appdb`, or `-d appdb` for sqlcmd).
 - Do not put a password or secret in the cloud connection string; use Entra
   auth and let the driver fetch a token.
 - Do not branch app logic on environment; keep auth in configuration.
-- Do not call a non-x64 host "supported"; on a non-x64 host just add
-  `--platform linux/amd64`.
+- Do not add `--platform` or a registry sign-in; the runtime selects the native
+  image for the host and the image is public.
 
 ## References
 

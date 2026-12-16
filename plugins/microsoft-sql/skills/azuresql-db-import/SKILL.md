@@ -11,16 +11,20 @@ SqlPackage, so it runs on the host.
 
 ## What this is (load-bearing facts)
 
-This is the **Azure SQL Database engine** running locally (Private Preview):
+This is the **Azure SQL Database engine** running locally (public preview):
 `SELECT SERVERPROPERTY('EngineEdition')` returns **5** and `Edition` returns
 **'SQL Azure'**. It is **NOT** the SQL Server image
 `mcr.microsoft.com/mssql/server`. If you were about to use that SQL Server image, stop
 and use this instead.
 
-- Image: `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`
-  (x64, linux/amd64; private preview registry, sign in first). Registry/tag are
-  provisional during Private Preview.
-- On a non-x64 host, add `--platform linux/amd64`.
+- Image: `mcr.microsoft.com/mssql/azure-sql-db-server:latest`,
+  public on Microsoft Container Registry. There is nothing to sign up for and no
+  `docker login`. The container is for development, testing, CI and demos, not
+  production.
+- The image has native `linux/amd64` and `linux/arm64` variants and the container
+  runtime picks the one that matches the host, so do not pass `--platform`. On an
+  ARM64 host the native image does not yet have full-text search, PolyBase
+  Parquet or extensibility runtimes; those are x64 only for now.
 - SqlPackage `/Action:Import` can create a missing target database when the
   authenticated user has create-database permissions. Pre-creation is optional.
   If the target already exists, it must contain no user-defined schema objects.
@@ -31,10 +35,9 @@ and use this instead.
   session with `Msg 40510`, exactly as in Azure SQL Database in the cloud, so a
   `.bak` file is not a way in no matter where it is copied. SqlPackage with a
   bacpac or dacpac is the import path, which is what the rest of this skill does.
-- Avoid `USE` to switch databases. In a user-database session (the
-  Azure-faithful context where you develop), `USE` returns `Msg 40508`, exactly as
-  in Azure SQL Database in the cloud. A `master` connection is a provisioning
-  session where the Azure statement filter is not enforced, so `USE` appears to work there, but `master` is for provisioning
+- `USE` cannot switch databases here. Naming another database returns
+  `Msg 40508`, from a user-database session and from a `master` connection alike,
+  exactly as in Azure SQL Database in the cloud. `master` is for provisioning
   only, not application work. Always select the target database in the connection
   string (`Database=appdb`, or `-d appdb` for sqlcmd).
 
@@ -48,26 +51,80 @@ For full container detail (start recipe, connection model, readiness), see the
 2. Run SqlPackage `/Action:Import` targeting the new or empty user database.
 3. Validate what landed (PaaS restrictions may drop some objects).
 
-This is the Private Preview supported import path. Always validate the result.
+This is the import path for the public preview container. Always validate the result.
 
 ## Step 0: start the container and wait for readiness
 
-Reuse the canonical start recipe. It picks a free host port, adds `--platform`
-only on a non-x64 host, and waits for readiness on master with a retry loop.
+Reuse the canonical start recipe. It picks a free host port
+and waits for readiness on master with a retry loop.
 It does not need to create the target database before import.
 
 ```bash
-# Pick a free host port and add the platform flag only on a non-x64 host (works in bash and zsh).
-: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD to a unique password}"
-export MSSQL_SA_PASSWORD SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
-HOST_PORT=1433; while lsof -nP -iTCP:"$HOST_PORT" -sTCP:LISTEN >/dev/null 2>&1; do HOST_PORT=$((HOST_PORT+1)); done
-PLATFORM=(); case "$(docker info -f '{{.Architecture}}' 2>/dev/null)" in x86_64|amd64) ;; *) PLATFORM=(--platform linux/amd64);; esac
-docker rm -f sqldb 2>/dev/null
-docker run -d --name sqldb "${PLATFORM[@]}" -e "ACCEPT_EULA=Y" -e MSSQL_SA_PASSWORD \
-  -p "127.0.0.1:$HOST_PORT:1433" sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest
-until docker exec -e SQLCMDPASSWORD sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 -d master \
-  -Q "SELECT 1;" >/dev/null 2>&1; do sleep 2; done
-echo "ready on localhost,$HOST_PORT"
+# Run in Bash or zsh. Set HOST_PORT explicitly if Python 3 is unavailable.
+start_azure_sql() {
+  local name image current port id endpoint attempt failures ready last_error
+  export MSYS_NO_PATHCONV=1
+  if [ -z "${MSSQL_SA_PASSWORD:-}" ]; then
+    echo "Set MSSQL_SA_PASSWORD before starting the container." >&2
+    return 1
+  fi
+  export MSSQL_SA_PASSWORD SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
+  name=${CONTAINER_NAME:-sqldb}
+  image=mcr.microsoft.com/mssql/azure-sql-db-server
+  if current=$(docker container inspect --format '{{.Config.Image}}' "$name" 2>/dev/null); then
+    case "$current" in
+      "$image"|"$image":*|"$image"@*) ;;
+      *) echo "Container $name uses $current. Choose a new CONTAINER_NAME." >&2; return 1 ;;
+    esac
+    docker start "$name" >/dev/null || return 1
+  else
+    port=${HOST_PORT:-}
+    if [ -z "$port" ]; then
+      port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])') || return 1
+    fi
+    id=$(docker create --name "$name" -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD \
+      -p "127.0.0.1:${port}:1433" "${image}:latest") || return 1
+    if ! docker start "$id" >/dev/null; then
+      # Only this newly created container belongs to this attempt.
+      docker rm "$id" >/dev/null
+      echo "Start failed. Check the port or unset HOST_PORT before retrying." >&2
+      return 1
+    fi
+  fi
+  endpoint=$(docker port "$name" 1433/tcp) || return 1
+  case "$endpoint" in
+    127.0.0.1:*) ;;
+    *) echo "Check the port mapping for $name before connecting." >&2; return 1 ;;
+  esac
+  port=${endpoint#127.0.0.1:}
+  case "$port" in ''|*[!0-9]*) echo "Expected one loopback port." >&2; return 1 ;; esac
+  failures=0
+  ready=false
+  for ((attempt=1; attempt<=60; attempt++)); do
+    if [ "$(docker inspect --format '{{.State.Running}}' "$name")" != true ]; then
+      echo "Container $name stopped. Check its logs." >&2
+      return 1
+    fi
+    if last_error=$(docker exec -e SQLCMDPASSWORD "$name" /opt/mssql-tools18/bin/sqlcmd \
+        -S localhost -U sa -d master -C -b -l 2 -t 10 \
+        -Q "SELECT 1;" 2>&1); then
+      ready=true
+      break
+    fi
+    case "$last_error" in
+      *"Login failed"*) failures=$((failures+1)); if [ "$failures" -ge 5 ]; then break; fi ;;
+      *) failures=0 ;;
+    esac
+    sleep 2
+  done
+  if [ "$ready" != true ]; then
+    printf '%s\n' "$last_error" >&2
+    return 1
+  fi
+  export HOST_PORT="$port"
+  echo "ready on localhost,$HOST_PORT"
+}
+start_azure_sql
 ```
 
 If the container is already running, reuse it and check readiness on master.
@@ -76,7 +133,7 @@ To pre-create the target explicitly, optionally run:
 ```bash
 : "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD to the password used by the running container}"
 export SQLCMDPASSWORD="$MSSQL_SA_PASSWORD"
-docker exec -e SQLCMDPASSWORD sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d master \
+docker exec -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d master \
   -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
 ```
 
@@ -92,27 +149,43 @@ even when it does not exist yet.
 Use the canonical connection string shape: `User Id=`/`Password=`/`Database=`,
 `TrustServerCertificate=true`.
 
+SqlPackage reads arguments from a regular response file. The file briefly contains
+the password, so use a local temporary directory that enforces Unix permissions.
+The subshell restricts access to the current user and removes the file on exit.
+
 Schema + data (`.bacpac`):
 
 ```bash
-SqlPackage @<(printf '%s\n' \
-  '/Action:Import' \
-  '/SourceFile:"./mydatabase.bacpac"' \
-  "/TargetConnectionString:\"Server=localhost,$HOST_PORT;Database=appdb;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true\"")
+(
+  set +x
+  umask 077
+  args=$(mktemp) || exit 1
+  trap 'rm -f "$args"' EXIT
+  trap 'exit 1' HUP INT TERM
+  printf '%s\n' \
+    '/Action:Import' \
+    '/SourceFile:"./mydatabase.bacpac"' \
+    "/TargetConnectionString:\"Server=localhost,$HOST_PORT;Database=appdb;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true\"" > "$args" || exit 1
+  sqlpackage @"$args"
+)
 ```
 
 Schema only (`.dacpac`) uses `/Action:Publish`, not Import:
 
 ```bash
-SqlPackage @<(printf '%s\n' \
-  '/Action:Publish' \
-  '/SourceFile:"./myschema.dacpac"' \
-  "/TargetConnectionString:\"Server=localhost,$HOST_PORT;Database=appdb;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true\"")
+(
+  set +x
+  umask 077
+  args=$(mktemp) || exit 1
+  trap 'rm -f "$args"' EXIT
+  trap 'exit 1' HUP INT TERM
+  printf '%s\n' \
+    '/Action:Publish' \
+    '/SourceFile:"./myschema.dacpac"' \
+    "/TargetConnectionString:\"Server=localhost,$HOST_PORT;Database=appdb;User Id=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=true\"" > "$args" || exit 1
+  sqlpackage @"$args"
+)
 ```
-
-These commands use SqlPackage's response-file support through shell process
-substitution, so the password is not placed in the SqlPackage process arguments
-or written to a persistent file.
 
 If SqlPackage is not installed locally, see [references/sqlpackage-import.md](references/sqlpackage-import.md) for
 install options and a container-based fallback.
@@ -122,7 +195,7 @@ install options and a container-based fallback.
 Confirm the engine identity and spot-check that objects landed:
 
 ```bash
-docker exec -e SQLCMDPASSWORD sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d appdb \
+docker exec -e SQLCMDPASSWORD "${CONTAINER_NAME:-sqldb}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -d appdb \
   -Q "SELECT SERVERPROPERTY('EngineEdition') AS EngineEdition; SELECT COUNT(*) AS Tables FROM sys.tables;"
 ```
 
@@ -135,7 +208,8 @@ This engine is Azure SQL Database (Engine Edition 5), so SQL Server features
 that Azure SQL DB does not support will fail or be skipped on import:
 
 - Cross-database three-part-name references and most cross-DB queries.
-- `USE <db>` in scripts: a user-database session returns `Msg 40508`. Select the
+- `USE <db>` in scripts: naming another database returns `Msg 40508` from every
+  session, a `master` connection included. Select the
   target database in the connection string (`Database=appdb`, or `-d appdb`).
 - Server-scoped objects: SQL Agent jobs, server-level logins/linked servers,
   filestream, certain CLR and filegroup/physical-file settings.
@@ -160,7 +234,7 @@ Read SqlPackage output for skipped/blocking items. See
 
 Use only the tools needed by the selected recipe, at or above these minimum versions:
 
-- **`sqlpackage`**: SqlPackage 170.4.83.3
+- **`sqlpackage`**: SqlPackage 170.4.83.3, or 170.5.96 or later for a BACPAC with a vector index
 - **`sqlcmd`**: go-sqlcmd 1.10.0
 
 Verify the installed commands before changing resources:
@@ -187,8 +261,8 @@ A missing command, an older version, or a nonzero version check is a prerequisit
   string instead.
 - Do not rely on `/docker-entrypoint-initdb.d/*.sql` auto-seeding; it is NOT
   honored by this image.
-- Do not call a non-x64 host "supported"; just add `--platform linux/amd64`
-  on a non-x64 host.
+- Do not add `--platform` or a registry sign-in; the runtime selects the native
+  image for the host and the image is public.
 - Do not treat a clean `docker run` as "ready"; check master inside the retry loop.
 
 ## References

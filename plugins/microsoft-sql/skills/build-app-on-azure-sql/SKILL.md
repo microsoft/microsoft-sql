@@ -46,8 +46,7 @@ sqlcmd -S <server>.database.windows.net,1433 -d <database> -G -N mandatory -l 30
 ```
 
 `-G` is Microsoft Entra authentication and takes no `-U`. Open `connect-to-azure-sql` when that
-command fails, or before turning it into a connection string: it owns the switch-to-keyword
-mapping, encryption, retry and pool sizing.
+command fails, or before turning it into a connection string: see its driver selection, connection configuration and bounded retry steps.
 
 ### Which sqlcmd you have decides what you see
 

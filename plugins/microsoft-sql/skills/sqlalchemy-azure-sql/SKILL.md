@@ -200,7 +200,22 @@ sqlcmd -S <server-name>.database.windows.net,1433 -d <database> -U <user> -b -m-
    FROM sys.triggers WHERE parent_class = 1 AND is_disabled = 0 ORDER BY 1;"
 ```
 
-Expect one row per table needing `implicit_returning=False`, none on a schema with no triggers.
+Expect one row per table that refuses some `OUTPUT` without `INTO`, none on a schema with no
+triggers. That is not yet the list of tables needing `implicit_returning=False`: the engine checks
+the statement's own action. The key fetching `INSERT ... OUTPUT` is refused only where an enabled
+trigger fires on INSERT, `AFTER` or `INSTEAD OF`. A table whose enabled triggers fire only on
+UPDATE or DELETE takes that insert and does not need the flag; what fails there is
+`update().returning()` or `delete().returning()`. Split the list by action:
+
+```bash
+sqlcmd -S <server-name>.database.windows.net,1433 -d <database> -U <user> -b -m-1 -Q \
+  "SELECT OBJECT_SCHEMA_NAME(t.parent_id) + '.' + OBJECT_NAME(t.parent_id) AS triggered_table,
+          te.type_desc AS refused_action
+   FROM sys.triggers AS t JOIN sys.trigger_events AS te ON te.object_id = t.object_id
+   WHERE t.parent_class = 1 AND t.is_disabled = 0 ORDER BY 1, 2;"
+```
+
+Set `implicit_returning=False` on the tables with an `INSERT` row and on no other.
 Keep `-m-1`: a severity 10 message otherwise prints with no `Msg` number, and `-b` will
 not fail on one.
 

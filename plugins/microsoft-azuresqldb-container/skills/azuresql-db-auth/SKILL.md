@@ -13,19 +13,23 @@ keeps the secret out of source control.
 
 ## Load-bearing facts (inlined; full engine detail in azuresql-db-container)
 
-- This is the **Azure SQL Database engine** (Private Preview), not the SQL Server
+- This is the **Azure SQL Database engine** (public preview), not the SQL Server
   image `mcr.microsoft.com/mssql/server`. `SERVERPROPERTY('EngineEdition')`
   returns `5`, `Edition` returns `'SQL Azure'`.
-- Image: `sqldbpreview-dpgaeqhmgphzd4bk.azurecr.io/azure-sql/db-dev:latest`
-  (x64; on a non-x64 host add `--platform linux/amd64`). Required env
+- Image: `mcr.microsoft.com/mssql/azure-sql-db-server:latest`, public on
+  Microsoft Container Registry. There is nothing to sign up for and no
+  `docker login`. The image has native `linux/amd64` and `linux/arm64` variants
+  and the container runtime picks the one that matches the host, so do not pass
+  `--platform`. Required env
   `ACCEPT_EULA=Y` + a complex `MSSQL_SA_PASSWORD`. Engine listens on 1433.
 - The engine does **NOT** auto-create databases. `CREATE DATABASE appdb` on a
-  **master** connection first; do not `USE` to switch databases (a user-database
-  session returns `Msg 40508`); select the database in the connection string.
+  **master** connection first; `USE` cannot switch databases (naming another
+  database returns `Msg 40508`, from a user-database session and from a `master`
+  connection alike); select the database in the connection string.
 - Apps read one `SQL_CONNECTION_STRING` env var; strings use `User Id=` /
   `Password=` / `Database=` and `TrustServerCertificate=true` for the local
   self-signed cert.
-- **Container-specific:** on builds through image tag `18.0.226_4_147`, a SQL
+- **Container-specific:** on private preview builds through image tag `18.0.226_4_147`, a SQL
   **contained** user (`CREATE USER ... WITH PASSWORD`) does **not** work on the
   container, and you cannot turn it on. `CREATE USER ... WITH PASSWORD` fails with
   `Msg 33233` ("You can only create a user with a password in a contained database").
@@ -34,17 +38,27 @@ keeps the secret out of source control.
   does not exist on this engine (`Msg 2812`), so there is nothing to set. Create a SQL
   app identity as a **server login mapped to a database user** instead. This is the
   inverse of Azure SQL Database in the cloud, where the contained user is the norm.
-  **Newer builds differ:** on image tag `18.0.302.0_248` `CREATE USER ... WITH PASSWORD`
-  succeeds. The login plus mapped user works on every build, so it stays the local recipe; on a
-  build that accepts the contained user, the cloud recipe works locally too.
+  **The public preview image differs:** there `CREATE USER ... WITH PASSWORD`
+  succeeds. Partial containment still cannot be turned on there:
+  `ALTER DATABASE ... SET CONTAINMENT = PARTIAL` fails with `Msg 12844` ("this
+  functionality is not available in the current edition"), and none is needed:
+  the user is created without it. The login plus mapped user works on every build.
+  On the public preview image the database user with its own password works too,
+  and it is the only one of the two that a script connected to `appdb` can create:
+  `CREATE LOGIN` runs only on a `master` connection (`Msg 5001`, "User must be in
+  the master database", anywhere else).
 - **Entra has to be configured on the engine before you can use it.** On a
   container started with no Microsoft Entra ID configuration, `CREATE USER [name] FROM
-  EXTERNAL PROVIDER` fails, and the failure depends on the build: image tag
-  `18.0.226_4_147` refuses it with `Msg 33134`, "Principal '...' could not be resolved.
+  EXTERNAL PROVIDER` fails, and the failure depends on the build. The public preview
+  image refuses it with `Msg 33159`, "Principal '...' could not be created. Only connections established with Active Directory accounts
+  can create other Active Directory users." That text is about the
+  session: the statement has to come from a connection that signed in with Microsoft
+  Entra ID, and none can until Entra is configured on the engine. Private preview image
+  tag `18.0.226_4_147` refused it with `Msg 33134`, "Principal '...' could not be resolved.
   Error message: 'Unable to query Azure AD certificate from local cert store.'", and
-  build `18.0.310.0_253` ends the session with `Msg 596` ("Cannot continue the execution
-  because the session is in the kill state"). Either way it is a missing engine configuration,
-  not a broken statement: enable Entra first (see `references/entra-auth.md` in the
+  private preview build `18.0.310.0_253` ended the session with `Msg 596` ("Cannot continue
+  the execution because the session is in the kill state"). In every case it is a missing
+  engine configuration, not a broken statement: enable Entra first (see `references/entra-auth.md` in the
   **azuresql-db-container** skill for how to enable Entra Authentication) and the
   same statement then works.
 
@@ -66,12 +80,50 @@ from the configured secret source.
 
 The app then connects as `applogin`, never `sa`.
 
+**When the provisioning step connects only to `appdb`** (one script run with
+`-d appdb`, a migration tool, an init file), the login cannot be created there.
+On the public preview image, create the identity in that script as a database
+user with its own password: `CREATE USER appuser WITH PASSWORD = ...`, then the
+same `ALTER ROLE` grants. It needs no containment setting. In that script:
+
+- no `CREATE LOGIN` (`Msg 5001` outside `master`) and no `USE master` to reach it
+  (`Msg 40508`);
+- no `ALTER DATABASE ... SET CONTAINMENT = PARTIAL` and no `RECONFIGURE`, not
+  even in a branch meant for SQL Server: this engine refuses both when it
+  compiles the batch (`Msg 12844`, `Msg 40510`), so the script fails although
+  the branch never runs;
+- guard the statement so the script can run again:
+  `IF DATABASE_PRINCIPAL_ID(N'appuser') IS NULL CREATE USER ...` (an unguarded
+  second run fails with `Msg 15023`). `ALTER ROLE ... ADD MEMBER` needs no
+  guard: it can be repeated as it is;
+- the password comes from a variable the caller supplies, never from the file.
+  With `sqlcmd` that is a scripting variable: the caller passes
+  `APP_PASSWORD="$AZURE_SQL_APP_PASSWORD" sqlcmd ... -i app-user.sql` and the script writes
+  `N'$(APP_PASSWORD)'`. `sqlcmd` puts the value into the statement as text, so
+  the secret source must issue a value with no single quote in it (hex or
+  base64url output has none); say so in the script's header;
+- keep the statements plain. Dynamic SQL is not needed here; where it is used,
+  build the string in a variable first: `EXEC (N'...' + QUOTENAME(@p, ''''))`
+  is a syntax error (`Msg 102`). If the file keeps a login branch for SQL
+  Server behind a test of `SERVERPROPERTY('EngineEdition')`, leave
+  `DEFAULT_DATABASE` and `CHECK_POLICY` off that `CREATE LOGIN`: this engine
+  refuses them with `Msg 40517` when it compiles the batch, even though the
+  branch does not run.
+
+Write that script when it is asked for. A file that takes the password from a
+variable holds no secret, and on the public preview image nothing about it has
+to wait for a `master` connection.
+
+The app connects as `appuser` and its connection string must name the database
+(`Database=appdb`): the user exists only there, and a sign-in that names no
+database fails. Template in
+[references/auth-and-secrets.md](references/auth-and-secrets.md#database-user-with-its-own-password-cloud-and-the-public-preview-image).
+
 **Cloud (Azure SQL Database)** or **Entra anywhere:** prefer a **contained user**.
 For Entra (which works on the container too, once enabled), use
 `CREATE USER [name] FROM EXTERNAL PROVIDER` in `appdb`. Enable Entra on the engine
 first by following `references/entra-auth.md` in the **azuresql-db-container** skill before running
-the statement; without that configuration it fails (`Msg 33134`, or `Msg 596` and a closed
-session on build `18.0.310.0_253`). In the
+the statement. Sign in as an authorized Entra administrator. Msg 33159 from `sa` identifies a SQL-authenticated session, so check Entra configuration with an Entra connection. In the
 cloud with SQL auth, `CREATE USER ... WITH PASSWORD` is the norm there. Full
 recipes for every path are in
 [references/auth-and-secrets.md](references/auth-and-secrets.md) when you need a complete
@@ -123,10 +175,12 @@ per-stack handling for Key Vault, user-secrets or `.env`.
   roles it needs (no `db_owner`/admin).
 - On the container, the SQL app identity is a **server login + mapped database
   user** (`CREATE LOGIN` on master, then `CREATE USER ... FOR LOGIN` in `appdb`),
-  not a contained `CREATE USER ... WITH PASSWORD` (which fails on container builds
-  through `18.0.226`).
-  The database user and its role grants are created on the `appdb` connection, not
-  via `USE`.
+  or, on the public preview image, a **database user with its own password**
+  (`CREATE USER ... WITH PASSWORD` in `appdb`; private preview builds through
+  `18.0.226` refuse it).
+  Either way the database user and its role grants are created on the `appdb`
+  connection, not via `USE`, and a script that runs connected to `appdb` holds no
+  `CREATE LOGIN`.
 - Every connection string sets `Encrypt=true`; `TrustServerCertificate=true`
   appears **only** for the local container, never for the cloud.
 - The connection string / SA password is read from a secret store or a git-ignored
@@ -145,8 +199,9 @@ per-stack handling for Key Vault, user-secrets or `.env`.
 ## Do not
 
 - Do not connect the application as `sa`; `sa` is for provisioning only.
-- Do not rely on a SQL contained user (`CREATE USER ... WITH PASSWORD`) on the container: builds through `18.0.226` refuse it with `Msg 33233` (`18.0.302.0_248` accepts it). Do not try to turn partial containment on either: `ALTER DATABASE ... SET CONTAINMENT = PARTIAL` fails with `Msg 12824`, and the `sp_configure` setting it asks for does not exist on this engine. Use a server login plus a mapped database user locally.
-- Do not run `CREATE USER ... FROM EXTERNAL PROVIDER` against a container with no Entra configuration; it fails with `Msg 33134`, or on build `18.0.310.0_253` ends the session with `Msg 596`. Configure Entra on the engine first.
+- Do not use `CREATE USER ... WITH PASSWORD` on a private preview build through `18.0.226`: it is refused with `Msg 33233`, so use a server login plus a mapped database user there (the public preview image accepts both). Do not try to turn partial containment on, on any build: `ALTER DATABASE ... SET CONTAINMENT = PARTIAL` fails with `Msg 12844` on the public preview image, and with `Msg 12824` on private preview builds, where the `sp_configure` setting it asks for does not exist. The public preview image needs no such setting.
+- Do not put `CREATE LOGIN` in a script that runs connected to a user database: it fails with `Msg 5001`, and `USE master` to get there is refused with `Msg 40508`.
+- Do not run `CREATE USER ... FROM EXTERNAL PROVIDER` against a container with no Entra configuration; it fails with `Msg 33159` on the public preview image (`Msg 33134`, or a session ended with `Msg 596`, on private preview builds). Configure Entra on the engine first.
 - Do not grant the app `db_owner` or server admin when read/write roles suffice.
 - Do not commit the connection string or the SA password; use a secret store or a git-ignored env var.
 - Do not set `TrustServerCertificate=true` against Azure SQL Database in the cloud; that disables cert validation on a real certificate.

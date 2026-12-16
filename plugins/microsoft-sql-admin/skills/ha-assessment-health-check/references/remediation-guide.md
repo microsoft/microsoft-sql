@@ -51,7 +51,7 @@ Use the branch that matches the `ha_posture` value from the Step 1 classificatio
 **What it means:** `basic_features = 0` — a full AG (Enterprise Edition, or an MI-link AG). Run the full AG steps (2–9, 12–13); this branch is the best-practice checklist to apply to their results.
 
 **Most common things to evaluate:**
-- **Failover readiness:** at least one synchronous-commit secondary set to automatic failover; flag any asynchronous-commit replica configured for automatic failover (invalid). Confirm `is_failover_ready = 1` for every database via `sys.dm_hadr_database_replica_cluster_states`. (Steps 3–4)
+- **Failover readiness:** at least one synchronous-commit secondary set to automatic failover; flag any asynchronous-commit replica configured for automatic failover (invalid). Confirm `is_failover_ready = 1` for every database of each synchronous-commit secondary via `sys.dm_hadr_database_replica_cluster_states` (an asynchronous-commit replica always reports 0). (Steps 3–4)
 - **AG-level health:** `sys.dm_hadr_availability_group_states.synchronization_health_desc` reports HEALTHY / PARTIALLY_HEALTHY / NOT_HEALTHY for the whole group. (Step 3)
 - **Listener & connectivity:** a listener exists; multi-subnet deployments set `MultiSubnetFailover=true`. (Step 5)
 - **Endpoints:** `DATABASE_MIRRORING` endpoint STARTED and encrypted on every replica. (Step 6)
@@ -189,7 +189,7 @@ Use the branch that matches the `ha_posture` value from the Step 1 classificatio
 
 | Finding | Action |
 |---------|--------|
-| Data movement suspended | Resume with `ALTER DATABASE [db] SET HADR RESUME`. Investigate the suspend reason first |
+| Data movement suspended | Resume with `ALTER DATABASE [db] SET HADR RESUME`, run on the replica named in the assessment. Investigate the suspend reason first |
 | Recovery model ≠ FULL | **Critical:** AG requires FULL recovery model. Change with `ALTER DATABASE [db] SET RECOVERY FULL` |
 | AUTO_CLOSE = ON | Disable with `ALTER DATABASE [db] SET AUTO_CLOSE OFF` — causes unnecessary database restarts |
 | AUTO_SHRINK = ON | Disable with `ALTER DATABASE [db] SET AUTO_SHRINK OFF` — causes fragmentation and transaction log growth spikes |

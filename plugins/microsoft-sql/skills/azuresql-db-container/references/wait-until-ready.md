@@ -11,9 +11,34 @@ Provision `appdb` inside the same loop so readiness and provisioning happen
 together:
 
 ```bash
-until SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" docker exec -e SQLCMDPASSWORD sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;" >/dev/null 2>&1; do sleep 2; done
+(
+export MSYS_NO_PATHCONV=1 SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD}"
+name=${CONTAINER_NAME:-sqldb}
+failures=0
+ready=false
+for ((attempt=1; attempt<=60; attempt++)); do
+  if [ "$(docker inspect --format '{{.State.Running}}' "$name")" != true ]; then
+    echo "Container $name stopped. Check its logs." >&2
+    exit 1
+  fi
+  if last_error=$(docker exec -e SQLCMDPASSWORD "$name" /opt/mssql-tools18/bin/sqlcmd \
+      -S localhost -U sa -d master -C -b -l 2 -t 10 \
+      -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;" 2>&1); then
+    ready=true
+    break
+  fi
+  case "$last_error" in
+    *"Login failed"*) failures=$((failures+1)); if [ "$failures" -ge 5 ]; then break; fi ;;
+    *) failures=0 ;;
+  esac
+  sleep 2
+done
+if [ "$ready" != true ]; then
+  printf '%s\n' "$last_error" >&2
+  exit 1
+fi
 echo "ready"
+)
 ```
 
 Why each flag matters:
@@ -47,7 +72,7 @@ After the service is healthy, run the provisioning command separately:
 
 ```bash
 SQLCMDPASSWORD="${MSSQL_SA_PASSWORD:?Set and export MSSQL_SA_PASSWORD}" docker compose exec -e SQLCMDPASSWORD sqldb /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b \
-  -Q "IF DB_ID('appdb') IS NULL CREATE DATABASE appdb;"
+  -Q "IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'appdb') CREATE DATABASE appdb;"
 ```
 
 ## Validation rules

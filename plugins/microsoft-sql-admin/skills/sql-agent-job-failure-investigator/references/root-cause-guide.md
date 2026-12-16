@@ -27,15 +27,25 @@ Next steps:
 Evidence often includes "login failed", "access denied", "permission was denied", "could not obtain
 information about Windows NT group/user", or a proxy/credential error.
 
-Assessment: **The execution identity lacks access or cannot authenticate.**
+Assessment: **The identity performing the failed operation lacks access or cannot authenticate.**
 
 Next steps:
 
-1. Identify the effective identity: job owner for T-SQL steps, or configured proxy/subsystem context.
+1. Identify the effective SQL context for database authorization, or the configured proxy/subsystem
+   context for a non-T-SQL step. Distinguish it from the operating-system identity accessing a file.
 2. Confirm that the job owner login exists and is enabled.
 3. Validate least-privilege access to the target database, file share, executable, or external service.
 4. For non-T-SQL steps, verify proxy assignment and subsystem authorization without exposing secrets.
 5. Avoid changing the owner to `sa` as a default fix; choose an intentional service identity.
+
+For `BACKUP`/`RESTORE` disk or file-share access, verify the **Database Engine service account**.
+The job owner, Agent service account, proxy, and "Executed as user" history label do not establish
+which account performs that filesystem operation. On Linux/containers, verify the SQL Server
+process identity and mount permissions; do not prescribe access for a Windows principal merely
+because it appears in the job message. If the actual identity is not observed, keep it unknown and
+recommend platform-owner verification while continuing the diagnosis. Permission changes still
+require explicit authorization.
+See [backup device permissions](https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/create-a-full-database-backup-sql-server?view=sql-server-ver17#permissions).
 
 ## Database Unavailable, Wrong Replica, or Object Failure
 

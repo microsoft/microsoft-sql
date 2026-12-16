@@ -2,6 +2,31 @@
 
 Execute each query with the SQL query tool.
 
+### Current requests in the affected database
+
+Run in the database named by the user. Suspended requests are important here. A
+blocking session can be sleeping and have no request of its own. A positive
+blocking session ID identifies the immediate blocker. Follow the chain before
+naming its head. A negative ID describes an engine condition rather than a client.
+
+```sql
+SELECT TOP ({{TopN}}) DB_NAME(r.database_id) AS database_name,
+       r.session_id, s.host_name, s.program_name, r.status AS request_status,
+       r.wait_type, r.wait_time AS current_wait_ms, r.wait_resource,
+       r.blocking_session_id, b.host_name AS blocker_host,
+       b.status AS blocker_status, b.open_transaction_count AS blocker_open_transactions
+FROM sys.dm_exec_requests AS r
+JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id
+LEFT JOIN sys.dm_exec_sessions AS b
+    ON b.session_id = r.blocking_session_id AND b.session_id <> r.session_id
+WHERE r.database_id = DB_ID() AND s.is_user_process = 1 AND r.session_id <> @@SPID
+ORDER BY CASE WHEN r.blocking_session_id > 0 AND r.blocking_session_id <> r.session_id THEN 0 ELSE 1 END,
+         r.wait_time DESC, r.session_id, r.request_id;
+```
+
+If the snapshot limit is reached, narrow by the affected host or application.
+An instance-wide wait from another workload provides context only.
+
 ### Step 1: Platform Detection and Query Store Validation
 
 > Execute with the SQL query tool. Detects engine edition, validates platform support,
@@ -43,9 +68,9 @@ SELECT
     , current_storage_size_mb                        AS current_storage_mb
     , CASE
         WHEN actual_state_desc <> 'READ_WRITE'
-            THEN 'Query Store is not active — wait analysis will not return data'
+            THEN 'Check for retained history and inspect current requests separately'
         WHEN wait_stats_capture_mode_desc = 'OFF'
-            THEN 'Wait stats capture is OFF — enable it: ALTER DATABASE CURRENT SET QUERY_STORE (WAIT_STATS_CAPTURE_MODE = ON)'
+            THEN 'New Query Store wait statistics are not being captured'
         ELSE 'Query Store is active with wait stats capture enabled'
       END                                            AS qs_assessment
 FROM sys.database_query_store_options
@@ -57,8 +82,7 @@ OPTION (MAXDOP 1);
 |------------|--------|
 | `is_unsupported_dw = 1` | **Stop** — this skill does not apply to SQL DW, Synapse serverless, or Fabric Warehouse/Lakehouse endpoints |
 | `has_instance_wait_stats = 0` (Azure SQL DB / Fabric SQL DB) | Skip the Instance Level Wait Overview — use Database Level Wait Overview instead |
-| `query_store_state` is not `READ_WRITE` | Query Store is disabled or read-only. Enable: `ALTER DATABASE CURRENT SET QUERY_STORE = ON` |
-| `wait_stats_capture_mode = OFF` | Wait stats not being collected. Enable: `ALTER DATABASE CURRENT SET QUERY_STORE (WAIT_STATS_CAPTURE_MODE = ON)` |
+| Query Store read-only or wait capture off | Check any retained history for the requested period. Current requests remain available within the reader's permissions. |
 | `current_storage_mb` near `max_storage_mb` | Query Store is nearly full — older data may be evicted. Consider increasing: `ALTER DATABASE CURRENT SET QUERY_STORE (MAX_STORAGE_SIZE_MB = ...)` |
 
 Save `engine_edition` and `has_instance_wait_stats` for use in conditional logic in later steps.
@@ -412,7 +436,8 @@ DECLARE @TopN INT = {{TopN}};  -- default: 20
         ON p.plan_id = ws.plan_id
     INNER JOIN sys.query_store_runtime_stats_interval rsi
         ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-    WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    -- Include overlapping Query Store intervals. Aggregates may include earlier executions.
+    WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
       AND q.is_internal_query = 0
     GROUP BY q.query_id, q.query_hash
     ORDER BY total_wait_ms DESC
@@ -423,8 +448,6 @@ TopWaiters AS (
         , p.query_plan_hash
         , ws.wait_category_desc
         , SUM(ws.total_query_wait_time_ms)                       AS total_wait_ms
-        , SUM(ws.avg_query_wait_time_ms * ws.total_query_wait_time_ms)
-            / NULLIF(SUM(ws.total_query_wait_time_ms), 0)        AS weighted_avg_wait_ms
         , COUNT(DISTINCT p.plan_id)                               AS plan_count
     FROM RankedQueries rq
     INNER JOIN sys.query_store_plan p
@@ -433,7 +456,7 @@ TopWaiters AS (
         ON p.plan_id = ws.plan_id
     INNER JOIN sys.query_store_runtime_stats_interval rsi
         ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-    WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
     GROUP BY rq.query_hash, p.query_plan_hash, ws.wait_category_desc
 )
 SELECT
@@ -441,7 +464,6 @@ SELECT
     , CONVERT(VARCHAR(20), tw.query_plan_hash, 1)                 AS [Query Plan Hash]
     , tw.wait_category_desc                                       AS [Wait Category]
     , tw.total_wait_ms                                            AS [Total Wait Time (ms)]
-    , tw.weighted_avg_wait_ms                                     AS [Weighted Avg Wait (ms)]
     , tw.total_wait_ms * 100.0
         / NULLIF(SUM(tw.total_wait_ms) OVER (PARTITION BY tw.query_hash, tw.query_plan_hash), 0)
                                                                   AS [Wait Category pct of Query Total]
@@ -468,7 +490,7 @@ DECLARE @TopN INT = {{TopN}};  -- default: 20
         ON p.plan_id = ws.plan_id
     INNER JOIN sys.query_store_runtime_stats_interval rsi
         ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-    WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
       AND q.is_internal_query = 0
     GROUP BY q.query_id
     ORDER BY total_wait_ms DESC
@@ -479,8 +501,6 @@ TopWaiters AS (
         , p.plan_id
         , ws.wait_category_desc
         , SUM(ws.total_query_wait_time_ms)                       AS total_wait_ms
-        , SUM(ws.avg_query_wait_time_ms * ws.total_query_wait_time_ms)
-            / NULLIF(SUM(ws.total_query_wait_time_ms), 0)        AS weighted_avg_wait_ms
     FROM RankedQueries rq
     INNER JOIN sys.query_store_plan p
         ON rq.query_id = p.query_id
@@ -488,7 +508,7 @@ TopWaiters AS (
         ON p.plan_id = ws.plan_id
     INNER JOIN sys.query_store_runtime_stats_interval rsi
         ON ws.runtime_stats_interval_id = rsi.runtime_stats_interval_id
-    WHERE rsi.start_time >= DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
+    WHERE rsi.end_time > DATEADD(MINUTE, -{{LookbackMinutes}}, GETUTCDATE())
     GROUP BY rq.query_id, p.plan_id, ws.wait_category_desc
 )
 SELECT
@@ -496,7 +516,6 @@ SELECT
     , tw.plan_id                                                  AS [Plan ID]
     , tw.wait_category_desc                                       AS [Wait Category]
     , tw.total_wait_ms                                            AS [Total Wait Time (ms)]
-    , tw.weighted_avg_wait_ms                                     AS [Weighted Avg Wait (ms)]
     , tw.total_wait_ms * 100.0
         / NULLIF(SUM(tw.total_wait_ms) OVER (PARTITION BY tw.query_id, tw.plan_id), 0)
                                                                   AS [Wait Category pct of Query Total]
@@ -512,7 +531,7 @@ OPTION (MAXDOP 1, RECOMPILE);
 | High `Total Wait Time` with CPU category | CPU-bound query — check execution plan for missing indexes, outdated statistics, or plan regression |
 | `Plan Count` > 1 | Multiple plans detected — possible plan regression or parameter sniffing. Run `query-store-volatile-historical-slow-queries-comparison` (Step 1) |
 | High `Total Wait Time` with IO category | Query reading too many pages from disk — check for table scans or missing covering indexes |
-| High `Weighted Avg Wait` relative to total | Consistently slow per execution — not just volume-driven |
+| High total wait time | Check execution counts for the same plans, intervals and execution types before attributing the total to slow individual executions. |
 
 ---
 

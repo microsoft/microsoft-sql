@@ -4,7 +4,7 @@
 
 - [Comparing the two engines](#comparing-the-two-engines)
 - [Storage and retrieval behave the same](#storage-and-retrieval-behave-the-same)
-- [Break 1: the container has no outbound allowlist](#break-1-the-container-has-no-outbound-allowlist)
+- [Check 1: outbound domain restrictions](#check-1-outbound-domain-restrictions)
 - [Break 2: row level security beside a vector index depends on the build](#break-2-row-level-security-beside-a-vector-index-depends-on-the-build)
 - [Break 3: the container refuses managed identity](#break-3-the-container-refuses-managed-identity)
 - [The thing that is not an engine difference](#the-thing-that-is-not-an-engine-difference)
@@ -34,7 +34,7 @@ difference in the results is the engine and not the model.
 | `AI_GENERATE_CHUNKS(... chunk_type = FIXED ...)` | same chunks, offsets and lengths | same | yes |
 | `CREATE EXTERNAL MODEL` against a host that does not exist | OK, DDL validates nothing | OK | yes |
 | Calling that model | `Msg 31625`, DNS failure | `Msg 31625`, DNS failure | yes |
-| `sp_invoke_external_rest_endpoint` to a public non-Azure host | **HTTP 200 with a body** | **`Msg 31612`** | **no** |
+| Outbound call to an unlisted public host | `Msg 31612` on the current public image | `Msg 31612` | yes |
 
 Everything above the last row is the storage and retrieval half of a retrieval pipeline, and it is
 the half people doubt. It matches.
@@ -43,19 +43,17 @@ Two details worth carrying forward, both properties of the type rather than of e
 `SIMILAR_TO` needs a variable rather than an inline cast, and the dimension in a cast is a literal.
 Both fail identically on both engines.
 
-## Break 1: the container has no outbound allowlist
+## Check 1: outbound domain restrictions
 
 | Call | Container | Cloud |
 |---|---|---|
-| `sp_invoke_external_rest_endpoint` to `https://api.github.com/rate_limit` | HTTP 200, full body returned | `Msg 31612, Connections to the domain api.github.com are not allowed` |
+| `sp_invoke_external_rest_endpoint` to `https://api.github.com/rate_limit` | `Msg 31612` on the current public image | `Msg 31612` |
 | `http://` location on an external model | `Msg 31610` | `Msg 31610` |
 | Hostname resolving to a private address | `Msg 31624` | not applicable |
 | Self signed or untrusted root certificate | `Msg 31608, HRESULT 0x80070008` | not applicable |
 | Expired certificate | `Msg 31608, HRESULT 0x80070020` | not applicable |
 
-The container has **no domain allowlist**. The cloud has one, and it refuses before DNS resolution,
-so a blocked domain and a non-existent host produce visibly different errors. That is what makes
-the cloud allowlist testable, and the check belongs to `embeddings-and-external-models`.
+Both services can reject a domain before DNS lookup. Check the current domain list in `embeddings-and-external-models` and test in both environments.
 
 A private certificate authority does not help. Install it into the container's operating system
 trust store with the distribution's own tooling, and a command line client inside the same
@@ -73,8 +71,7 @@ EXEC @return = sp_invoke_external_rest_endpoint
 SELECT @return AS return_code, LEFT(@response, 200) AS response;
 ```
 
-The container returns a body, because it has no allowlist. Azure SQL Database returns `Msg 31612`,
-because it has one.
+Expect `Msg 31612` on the current public container and in Azure SQL Database. Earlier container builds could return a response.
 
 ## Break 2: row level security beside a vector index depends on the build
 
@@ -125,11 +122,11 @@ read. It has to be exercised somewhere: on an unindexed local table, or in the c
 
 | Attempt | Container | Cloud |
 |---|---|---|
-| `IDENTITY = 'Managed Identity'` with the `resourceid` secret | `Msg 31644, Server Managed Identity is disabled for this instance of SQL Server. Use sp_configure 'allow server scoped db credentials' to enable it` | embedding returned |
+| `IDENTITY = 'Managed Identity'` with the `resourceid` secret | session may end, or `Msg 31644` on older builds | embedding returned when configured |
 | The `sp_configure` that message names | `Msg 40510, Statement 'CONFIG' is not supported in this version of SQL Server` | not needed |
 | A key held in a database scoped credential | embedding returned | embedding returned |
 
-The container's error names a remedy the container cannot execute. Use a key locally and an
+Older builds may suggest an unavailable configuration change. Use a key locally and an
 identity in the cloud, and keep the difference in the credential object rather than in the code
 that names it.
 

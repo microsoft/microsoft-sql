@@ -183,7 +183,7 @@ route that still runs.
 DeployReport writes XML and Script writes T-SQL. Neither one changes the target database.
 
 ```bash
-sqlpackage /Action:DeployReport /SourceFile:app.dacpac /DeployReportPath:deploy-report.xml \
+sqlpackage /Action:DeployReport /SourceFile:app.dacpac /OutputPath:deploy-report.xml \
   /TargetServerName:your-server.database.windows.net /TargetDatabaseName:<database> \
   /TargetUser:<user> /TargetPassword:"$SQLPACKAGE_PASSWORD"
 ```
@@ -199,7 +199,7 @@ Leave it on. `/p:CreateNewDatabase=true` does not mean "create it if it is missi
 already does: Learn describes it as whether the target database should be updated or whether it
 should be dropped and re-created. Setting it against a populated target destroys that target.
 
-## A vector index breaks the round trip, and the export looks fine
+## A vector index breaks the round trip on SqlPackage before 170.5.96
 
 Check before planning anything around a bacpac:
 
@@ -208,11 +208,15 @@ SELECT OBJECT_NAME(object_id) AS table_name, name
 FROM sys.indexes WHERE type_desc = 'VECTOR';
 ```
 
-An import creates schema objects before it loads data, so a vector index is created against an
-empty table. A vector index needs at least 100 rows carrying non-null vectors; with fewer, its
-creation is refused with `Msg 42266`. Drop the vector indexes
-before exporting and recreate them after the data is loaded. `TRUNCATE TABLE` is refused while a
-vector index exists (`Msg 42232`), so reloading in place hits the same wall one step earlier.
+A vector index needs at least 100 rows carrying non-null vectors; with fewer, its creation is
+refused with `Msg 42266`. SqlPackage before 170.5.96 creates the index before it loads the table's
+rows, so the index is built against an empty table and the import fails with `Msg 42266`, after
+the export looked fine. From 170.5.96 the import builds vector indexes once the rows are in: it
+prints the same 42266 text as a warning, then finishes with the rows and the index in place. Read
+the build with `sqlpackage /version:True`. On 170.5.96 or later, export and import as they are. On
+an older build, drop the vector indexes before exporting and recreate them after the data is
+loaded. `TRUNCATE TABLE` is refused while a vector index exists (`Msg 42232`), so reloading in
+place hits the same wall one step earlier.
 
 ## Check it worked
 
